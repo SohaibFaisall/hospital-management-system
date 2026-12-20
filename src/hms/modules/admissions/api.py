@@ -16,6 +16,7 @@ from hms.modules.admissions.schemas import (
     WardWithCensus,
 )
 from hms.modules.admissions.service import AdmissionsService
+from hms.shared.auth import CLINICAL_STAFF, Role, allow
 from hms.shared.context import ActorDep, BusDep, SessionDep
 
 router = APIRouter(tags=["admissions"])
@@ -31,12 +32,17 @@ ServiceDep = Annotated[AdmissionsService, Depends(get_admissions_service)]
 # --- Wards and beds ----------------------------------------------------------
 
 
-@router.post("/wards", status_code=201, response_model=WardRead)
+@router.post("/wards", status_code=201, response_model=WardRead, dependencies=allow(Role.ADMIN))
 def create_ward(data: WardCreate, service: ServiceDep) -> Any:
     return service.create_ward(data)
 
 
-@router.get("/wards", response_model=list[WardWithCensus], summary="Wards with live bed census")
+@router.get(
+    "/wards",
+    response_model=list[WardWithCensus],
+    summary="Wards with live bed census",
+    dependencies=allow(*CLINICAL_STAFF, Role.ADMIN),
+)
 def list_wards(service: ServiceDep) -> Any:
     return [
         WardWithCensus(
@@ -46,17 +52,28 @@ def list_wards(service: ServiceDep) -> Any:
     ]
 
 
-@router.post("/wards/{ward_id}/beds", status_code=201, response_model=BedRead)
+@router.post(
+    "/wards/{ward_id}/beds", status_code=201, response_model=BedRead, dependencies=allow(Role.ADMIN)
+)
 def add_bed(ward_id: str, data: BedCreate, service: ServiceDep) -> Any:
     return service.add_bed(ward_id, data)
 
 
-@router.get("/wards/{ward_id}/beds", response_model=list[BedRead])
+@router.get(
+    "/wards/{ward_id}/beds",
+    response_model=list[BedRead],
+    dependencies=allow(*CLINICAL_STAFF, Role.ADMIN),
+)
 def list_beds(ward_id: str, service: ServiceDep, status: BedStatus | None = None) -> Any:
     return service.list_beds(ward_id, status)
 
 
-@router.post("/beds/{bed_id}/status", response_model=BedRead, summary="Housekeeping status change")
+@router.post(
+    "/beds/{bed_id}/status",
+    response_model=BedRead,
+    summary="Housekeeping status change",
+    dependencies=allow(Role.NURSE, Role.ADMIN),
+)
 def change_bed_status(bed_id: str, data: BedStatusChange, service: ServiceDep) -> Any:
     return service.change_bed_status(bed_id, data)
 
@@ -64,12 +81,14 @@ def change_bed_status(bed_id: str, data: BedStatusChange, service: ServiceDep) -
 # --- Admissions --------------------------------------------------------------
 
 
-@router.post("/admissions", status_code=201, response_model=AdmissionRead)
+@router.post(
+    "/admissions", status_code=201, response_model=AdmissionRead, dependencies=allow(Role.DOCTOR)
+)
 def admit_patient(data: AdmissionCreate, service: ServiceDep) -> Any:
     return service.admit(data)
 
 
-@router.get("/admissions", response_model=list[AdmissionRead])
+@router.get("/admissions", response_model=list[AdmissionRead], dependencies=allow(*CLINICAL_STAFF))
 def list_admissions(
     service: ServiceDep,
     status: AdmissionStatus | None = None,
@@ -80,16 +99,26 @@ def list_admissions(
     return service.list_admissions(status, patient_id, ward_id, limit)
 
 
-@router.get("/admissions/{admission_id}", response_model=AdmissionRead)
+@router.get(
+    "/admissions/{admission_id}", response_model=AdmissionRead, dependencies=allow(*CLINICAL_STAFF)
+)
 def get_admission(admission_id: str, service: ServiceDep) -> Any:
     return service.get_admission(admission_id)
 
 
-@router.post("/admissions/{admission_id}/transfer", response_model=AdmissionRead)
+@router.post(
+    "/admissions/{admission_id}/transfer",
+    response_model=AdmissionRead,
+    dependencies=allow(Role.DOCTOR, Role.NURSE),
+)
 def transfer_patient(admission_id: str, data: TransferRequest, service: ServiceDep) -> Any:
     return service.transfer(admission_id, data)
 
 
-@router.post("/admissions/{admission_id}/discharge", response_model=AdmissionRead)
+@router.post(
+    "/admissions/{admission_id}/discharge",
+    response_model=AdmissionRead,
+    dependencies=allow(Role.DOCTOR),
+)
 def discharge_patient(admission_id: str, data: DischargeRequest, service: ServiceDep) -> Any:
     return service.discharge(admission_id, data)

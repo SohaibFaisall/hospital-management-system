@@ -26,10 +26,31 @@ class BusinessRuleError(DomainError):
     status_code = 422
 
 
+class AuthenticationError(DomainError):
+    """No valid identity: missing, expired, forged or foreign token."""
+
+    status_code = 401
+
+
+class PermissionDeniedError(DomainError):
+    """A valid identity without the role this action needs."""
+
+    status_code = 403
+
+
+class ServiceUnavailableError(DomainError):
+    """A dependency (such as the identity provider) can't be reached."""
+
+    status_code = 503
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
+        # RFC 6750: a 401 tells the client which authentication scheme to use.
+        headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": type(exc).__name__, "detail": exc.message},
+            headers=headers,
         )

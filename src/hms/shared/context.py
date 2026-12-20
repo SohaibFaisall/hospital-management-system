@@ -2,20 +2,20 @@
 
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from hms.shared.auth import PrincipalDep
 from hms.shared.db import get_session
 from hms.shared.events import EventBus
 
 
-def get_actor(x_actor_id: Annotated[str | None, Header(max_length=100)] = None) -> str:
-    """Who is making the request.
+def get_actor(principal: PrincipalDep) -> str:
+    """Who is making the request: the username from the verified access token.
 
-    Placeholder until Keycloak/OIDC is added: the caller states its identity in
-    the `X-Actor-Id` header. Never trust this in production.
+    This is what the audit log records, so it can't be spoofed by the caller.
     """
-    return x_actor_id or "anonymous"
+    return principal.username
 
 
 def get_event_bus(request: Request) -> EventBus:

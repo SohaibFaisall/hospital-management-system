@@ -22,5 +22,34 @@ services:
       retries: 20
     restart: unless-stopped
 
+  keycloak:
+    # Identity provider (OpenID Connect). The "hms" realm, its roles and demo users are
+    # imported on first start from docker/keycloak/hms-realm.json.
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: kc_local_dev
+      KC_HEALTH_ENABLED: "true"
+      # Keep memory low enough for a laptop running Docker Desktop with ~2 GB.
+      JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=40 -Xms128m -Xmx512m"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./docker/keycloak:/opt/keycloak/data/import:ro
+    healthcheck:
+      # The image has no curl, so ask the management port with bash's /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+    restart: unless-stopped
+
 volumes:
   pgdata:

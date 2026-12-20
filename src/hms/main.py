@@ -8,12 +8,16 @@ from hms.modules.audit import service as audit
 from hms.modules.audit.api import router as audit_router
 from hms.modules.patients.api import router as patients_router
 from hms.modules.scheduling.api import router as scheduling_router
+from hms.shared.auth import JwksTokenVerifier, TokenVerifier
 from hms.shared.db import Database
 from hms.shared.errors import register_error_handlers
 from hms.shared.events import EventBus
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, token_verifier: TokenVerifier | None = None
+) -> FastAPI:
+    """`token_verifier` lets tests sign their own tokens instead of running Keycloak."""
     settings = settings or get_settings()
 
     database = Database(settings.database_url)
@@ -27,11 +31,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="Hospital Management System",
         version="0.1.0",
-        description="Modular monolith for an architecture study. Synthetic data only.",
+        description=(
+            "Modular monolith for an architecture study. Synthetic data only.\n\n"
+            "Click **Authorize** and sign in with a demo user (see the README)."
+        ),
+        swagger_ui_init_oauth={
+            "clientId": settings.oidc_ui_client_id,
+            "usePkceWithAuthorizationCodeGrant": True,
+            "scopes": "openid profile",
+        },
     )
     app.state.settings = settings
     app.state.db = database
     app.state.bus = bus
+    app.state.token_verifier = token_verifier or JwksTokenVerifier.from_settings(settings)
 
     register_error_handlers(app)
     app.include_router(patients_router)

@@ -51,7 +51,7 @@ flowchart TB
     db[("PostgreSQL 17
     Docker, Alembic migrations")]
     idp["Identity provider
-    Keycloak (planned)"]
+    Keycloak (OIDC)"]
 
     ui -- JSON/HTTPS --> api
     ui -- OIDC login --> idp
@@ -105,7 +105,7 @@ flowchart LR
 | Patients | ✅ Built | Registration, duplicate detection, FHIR `Patient` export |
 | Scheduling | ✅ Built | Practitioners, appointments, double-booking prevention |
 | Audit | ✅ Built | Append-only, tamper-evident log of every domain event |
-| Identity & Access | Planned | OIDC (Keycloak), role- and attribute-based access |
+| Identity & Access | ✅ Built | Keycloak OIDC tokens, least-privilege roles per endpoint ([ADR-0008](../adr/0008-keycloak-oidc-and-role-based-access.md)) |
 | Admissions & Beds | ✅ Built | Admit / transfer / discharge, bed state machine, deadlock-free locking ([ADR-0007](../adr/0007-bed-management-state-machine.md)) |
 | Clinical Records | Planned | Encounters, diagnoses, prescriptions (FHIR) |
 | Pharmacy | Planned | Stock, dispensing, outbox-driven events |
@@ -140,7 +140,7 @@ audit entry cannot happen ([ADR-0003](../adr/0003-in-process-event-bus.md)).
 
 | Concern | Approach now | Approach later |
 |---|---|---|
-| Identity | `X-Actor-Id` header (placeholder) | Keycloak OIDC tokens |
+| Identity | Keycloak OIDC: RS256 JWTs checked against cached JWKS, 5 roles | Attribute-based rules (own-ward access), audit denied attempts |
 | Audit | Hash chain + DB trigger blocking UPDATE/DELETE, record views included | Ship to WORM storage |
 | Time | All timestamps stored as UTC | — |
 | Data | Synthetic only ([ADR-0004](../adr/0004-synthetic-data-only.md)) | Synthea bulk load |

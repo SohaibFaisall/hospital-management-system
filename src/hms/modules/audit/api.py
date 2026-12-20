@@ -5,10 +5,10 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from hms.modules.audit import service
+from hms.shared.auth import Role, allow
 from hms.shared.context import SessionDep
 from hms.shared.time import UtcDatetime
 
-# TODO(identity): restrict to the auditor role once Keycloak is integrated.
 router = APIRouter(prefix="/audit", tags=["audit"])
 
 
@@ -29,7 +29,7 @@ class ChainVerificationRead(BaseModel):
     first_invalid_entry_id: int | None
 
 
-@router.get("", response_model=list[AuditEntryRead])
+@router.get("", response_model=list[AuditEntryRead], dependencies=allow(Role.AUDITOR))
 def list_audit_entries(
     session: SessionDep,
     subject_id: Annotated[str | None, Query(description="e.g. a patient ID")] = None,
@@ -50,6 +50,6 @@ def list_audit_entries(
     ]
 
 
-@router.get("/verify", response_model=ChainVerificationRead)
+@router.get("/verify", response_model=ChainVerificationRead, dependencies=allow(Role.AUDITOR))
 def verify_audit_chain(session: SessionDep) -> Any:
     return service.verify_chain(session)

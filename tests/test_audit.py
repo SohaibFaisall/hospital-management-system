@@ -6,13 +6,20 @@ from sqlalchemy.exc import DBAPIError
 
 from hms.modules.audit.models import AuditEntry
 from hms.shared.events import DomainEvent
-from tests.conftest import add_practitioner, is_postgres, register_patient, tomorrow_at
+from tests.conftest import (
+    DEFAULT_HEADERS,
+    add_practitioner,
+    auth_headers,
+    is_postgres,
+    register_patient,
+    tomorrow_at,
+)
 
 
 def test_registration_and_views_are_audited_with_actor(client):
     patient = register_patient(client)
     client.get(f"/patients/{patient['id']}")
-    client.get(f"/patients/{patient['id']}/fhir", headers={"X-Actor-Id": "nurse.joy"})
+    client.get(f"/patients/{patient['id']}/fhir", headers=auth_headers("nurse.joy", "nurse"))
 
     entries = client.get("/audit", params={"subject_id": patient["id"]}).json()
 
@@ -98,7 +105,7 @@ def test_failed_request_leaves_no_audit_entry(client):
 
 def _post_without_raising(client, url, body):
     """Return the status the real HTTP client would receive, instead of re-raising."""
-    raw = TestClient(client.app, raise_server_exceptions=False, headers={"X-Actor-Id": "dr.test"})
+    raw = TestClient(client.app, raise_server_exceptions=False, headers=DEFAULT_HEADERS)
     return raw.post(url, json=body)
 
 

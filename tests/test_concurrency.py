@@ -12,7 +12,14 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import TEST_DATABASE_URL, add_practitioner, register_patient, tomorrow_at
+from tests.conftest import (
+    ALL_ROLES,
+    TEST_DATABASE_URL,
+    add_practitioner,
+    auth_headers,
+    register_patient,
+    tomorrow_at,
+)
 
 pytestmark = pytest.mark.skipif(
     not TEST_DATABASE_URL, reason="needs PostgreSQL (set HMS_TEST_DATABASE_URL)"
@@ -26,7 +33,7 @@ def fire_simultaneously(client: TestClient, bodies: list[tuple[str, dict[str, An
     barrier = threading.Barrier(len(bodies))
 
     def send(url: str, body: dict[str, Any]) -> int:
-        own_client = TestClient(client.app, headers={"X-Actor-Id": "load.test"})
+        own_client = TestClient(client.app, headers=auth_headers("load.test", *ALL_ROLES))
         barrier.wait()
         return own_client.post(url, json=body).status_code
 

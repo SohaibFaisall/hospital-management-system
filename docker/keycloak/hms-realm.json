@@ -1,0 +1,110 @@
+{
+  "realm": "hms",
+  "displayName": "Hospital Management System (local demo)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "roles": {
+    "realm": [
+      { "name": "receptionist", "description": "Registers patients and books appointments" },
+      { "name": "nurse", "description": "Reads patient records, manages beds, transfers inpatients" },
+      { "name": "doctor", "description": "Reads records, books, admits, transfers and discharges" },
+      { "name": "admin", "description": "Manages wards, beds and staff. No access to patient records" },
+      { "name": "auditor", "description": "Reads and verifies the audit log only" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "hms-api",
+      "name": "HMS API (token audience)",
+      "description": "Resource server. Tokens must name it as their audience. Cannot log in itself.",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "hms-web",
+      "name": "HMS web and Swagger UI",
+      "description": "Public client: authorization code + PKCE in the browser. Password grant enabled for local scripts and load tests only.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://127.0.0.1:8000/*", "http://localhost:8000/*"],
+      "webOrigins": ["+"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "audience: hms-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "hms-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "reception.rita",
+      "firstName": "Rita",
+      "lastName": "Reception",
+      "email": "reception.rita@hms.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
+      "realmRoles": ["receptionist"]
+    },
+    {
+      "username": "nurse.joy",
+      "firstName": "Joy",
+      "lastName": "Nurse",
+      "email": "nurse.joy@hms.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
+      "realmRoles": ["nurse"]
+    },
+    {
+      "username": "dr.ali",
+      "firstName": "Ali",
+      "lastName": "Raza",
+      "email": "dr.ali@hms.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
+      "realmRoles": ["doctor"]
+    },
+    {
+      "username": "admin.sam",
+      "firstName": "Sam",
+      "lastName": "Admin",
+      "email": "admin.sam@hms.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
+      "realmRoles": ["admin"]
+    },
+    {
+      "username": "auditor.ana",
+      "firstName": "Ana",
+      "lastName": "Auditor",
+      "email": "auditor.ana@hms.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
+      "realmRoles": ["auditor"]
+    }
+  ]
+}

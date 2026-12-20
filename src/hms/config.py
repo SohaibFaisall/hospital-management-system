@@ -16,6 +16,24 @@ class Settings(BaseSettings):
     # Create tables straight from the models, skipping migrations. Throwaway test DBs only.
     auto_create_schema: bool = False
 
+    # OpenID Connect (Keycloak). Defaults match compose.yaml and the bundled "hms" realm.
+    oidc_issuer: str = "http://127.0.0.1:8080/realms/hms"
+    oidc_audience: str = "hms-api"
+    # Public client used by the Swagger UI "Authorize" button.
+    oidc_ui_client_id: str = "hms-web"
+
+    @property
+    def oidc_jwks_url(self) -> str:
+        return f"{self.oidc_issuer}/protocol/openid-connect/certs"
+
+    @property
+    def oidc_authorization_url(self) -> str:
+        return f"{self.oidc_issuer}/protocol/openid-connect/auth"
+
+    @property
+    def oidc_token_url(self) -> str:
+        return f"{self.oidc_issuer}/protocol/openid-connect/token"
+
 
 @lru_cache
 def get_settings() -> Settings:
