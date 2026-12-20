@@ -1,0 +1,404 @@
+{
+  "meta": {
+    "label": "BEFORE fix (be926c2): uvicorn 4 workers, PostgreSQL 17, Keycloak",
+    "started": "2026-12-20T18:09:22",
+    "commit": "be926c2",
+    "step_seconds": 60,
+    "warmup_seconds": 20,
+    "cpu": "Intel64 Family 6 Model 142 Stepping 12, GenuineIntel",
+    "cores": 8,
+    "ram_gb": 15.7,
+    "os": "Windows 11"
+  },
+  "steps": [
+    {
+      "users": 10,
+      "requests": 473,
+      "failures": 0,
+      "rps": 8.046679707665819,
+      "p50_ms": 22.0,
+      "p95_ms": 70.0,
+      "p99_ms": 300.0,
+      "cpu_mean_pct": 25.3,
+      "cpu_max_pct": 52.3,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 29,
+          "failures": 0,
+          "p50_ms": 27.0,
+          "p95_ms": 49.0
+        },
+        "GET /patients/{id}": {
+          "requests": 86,
+          "failures": 0,
+          "p50_ms": 26.0,
+          "p95_ms": 36.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 34,
+          "failures": 0,
+          "p50_ms": 28.0,
+          "p95_ms": 58.0
+        },
+        "GET /patients?q=": {
+          "requests": 131,
+          "failures": 0,
+          "p50_ms": 18.0,
+          "p95_ms": 24.0
+        },
+        "GET /wards": {
+          "requests": 52,
+          "failures": 0,
+          "p50_ms": 20.0,
+          "p95_ms": 27.0
+        },
+        "POST /admissions": {
+          "requests": 18,
+          "failures": 0,
+          "p50_ms": 73.0,
+          "p95_ms": 116.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 18,
+          "failures": 0,
+          "p50_ms": 60.0,
+          "p95_ms": 130.0
+        },
+        "POST /appointments": {
+          "requests": 33,
+          "failures": 0,
+          "p50_ms": 36.0,
+          "p95_ms": 60.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 18,
+          "failures": 0,
+          "p50_ms": 15.0,
+          "p95_ms": 25.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 10,
+          "failures": 0,
+          "p50_ms": 40.0,
+          "p95_ms": 86.0
+        },
+        "POST /patients": {
+          "requests": 44,
+          "failures": 0,
+          "p50_ms": 30.0,
+          "p95_ms": 45.0
+        }
+      }
+    },
+    {
+      "users": 25,
+      "requests": 1155,
+      "failures": 0,
+      "rps": 19.64589678535135,
+      "p50_ms": 27.0,
+      "p95_ms": 97.0,
+      "p99_ms": 800.0,
+      "cpu_mean_pct": 37.8,
+      "cpu_max_pct": 67.6,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 103,
+          "failures": 0,
+          "p50_ms": 35.0,
+          "p95_ms": 62.0
+        },
+        "GET /patients/{id}": {
+          "requests": 247,
+          "failures": 0,
+          "p50_ms": 27.0,
+          "p95_ms": 62.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 87,
+          "failures": 0,
+          "p50_ms": 29.0,
+          "p95_ms": 240.0
+        },
+        "GET /patients?q=": {
+          "requests": 253,
+          "failures": 0,
+          "p50_ms": 18.0,
+          "p95_ms": 33.0
+        },
+        "GET /wards": {
+          "requests": 106,
+          "failures": 0,
+          "p50_ms": 20.0,
+          "p95_ms": 42.0
+        },
+        "POST /admissions": {
+          "requests": 57,
+          "failures": 0,
+          "p50_ms": 73.0,
+          "p95_ms": 290.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 56,
+          "failures": 0,
+          "p50_ms": 70.0,
+          "p95_ms": 130.0
+        },
+        "POST /appointments": {
+          "requests": 79,
+          "failures": 0,
+          "p50_ms": 37.0,
+          "p95_ms": 130.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 56,
+          "failures": 0,
+          "p50_ms": 19.0,
+          "p95_ms": 73.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 37,
+          "failures": 0,
+          "p50_ms": 60.0,
+          "p95_ms": 120.0
+        },
+        "POST /patients": {
+          "requests": 74,
+          "failures": 0,
+          "p50_ms": 31.0,
+          "p95_ms": 70.0
+        }
+      }
+    },
+    {
+      "users": 50,
+      "requests": 2421,
+      "failures": 0,
+      "rps": 41.040272332154345,
+      "p50_ms": 25.0,
+      "p95_ms": 94.0,
+      "p99_ms": 480.0,
+      "cpu_mean_pct": 42.3,
+      "cpu_max_pct": 78.7,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 165,
+          "failures": 0,
+          "p50_ms": 32.0,
+          "p95_ms": 66.0
+        },
+        "GET /patients/{id}": {
+          "requests": 466,
+          "failures": 0,
+          "p50_ms": 27.0,
+          "p95_ms": 82.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 180,
+          "failures": 0,
+          "p50_ms": 26.0,
+          "p95_ms": 170.0
+        },
+        "GET /patients?q=": {
+          "requests": 598,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 35.0
+        },
+        "GET /wards": {
+          "requests": 248,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 31.0
+        },
+        "POST /admissions": {
+          "requests": 119,
+          "failures": 0,
+          "p50_ms": 65.0,
+          "p95_ms": 390.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 119,
+          "failures": 0,
+          "p50_ms": 69.0,
+          "p95_ms": 260.0
+        },
+        "POST /appointments": {
+          "requests": 174,
+          "failures": 0,
+          "p50_ms": 38.0,
+          "p95_ms": 78.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 119,
+          "failures": 0,
+          "p50_ms": 23.0,
+          "p95_ms": 120.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 58,
+          "failures": 0,
+          "p50_ms": 50.0,
+          "p95_ms": 100.0
+        },
+        "POST /patients": {
+          "requests": 175,
+          "failures": 0,
+          "p50_ms": 30.0,
+          "p95_ms": 88.0
+        }
+      }
+    },
+    {
+      "users": 100,
+      "requests": 4712,
+      "failures": 0,
+      "rps": 79.14363484413099,
+      "p50_ms": 32.0,
+      "p95_ms": 270.0,
+      "p99_ms": 770.0,
+      "cpu_mean_pct": 55.3,
+      "cpu_max_pct": 100.0,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 339,
+          "failures": 0,
+          "p50_ms": 32.0,
+          "p95_ms": 140.0
+        },
+        "GET /patients/{id}": {
+          "requests": 921,
+          "failures": 0,
+          "p50_ms": 48.0,
+          "p95_ms": 330.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 364,
+          "failures": 0,
+          "p50_ms": 45.0,
+          "p95_ms": 450.0
+        },
+        "GET /patients?q=": {
+          "requests": 1200,
+          "failures": 0,
+          "p50_ms": 16.0,
+          "p95_ms": 49.0
+        },
+        "GET /wards": {
+          "requests": 460,
+          "failures": 0,
+          "p50_ms": 18.0,
+          "p95_ms": 68.0
+        },
+        "POST /admissions": {
+          "requests": 197,
+          "failures": 0,
+          "p50_ms": 83.0,
+          "p95_ms": 530.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 197,
+          "failures": 0,
+          "p50_ms": 93.0,
+          "p95_ms": 340.0
+        },
+        "POST /appointments": {
+          "requests": 349,
+          "failures": 0,
+          "p50_ms": 60.0,
+          "p95_ms": 600.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 197,
+          "failures": 0,
+          "p50_ms": 56.0,
+          "p95_ms": 260.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 113,
+          "failures": 0,
+          "p50_ms": 64.0,
+          "p95_ms": 360.0
+        },
+        "POST /patients": {
+          "requests": 375,
+          "failures": 0,
+          "p50_ms": 46.0,
+          "p95_ms": 450.0
+        }
+      }
+    },
+    {
+      "users": 200,
+      "requests": 356,
+      "failures": 79,
+      "rps": 9.773209885857689,
+      "p50_ms": 30000.0,
+      "p95_ms": 31000.0,
+      "p99_ms": 31695.0,
+      "cpu_mean_pct": 21.2,
+      "cpu_max_pct": 67.1,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 32,
+          "failures": 8,
+          "p50_ms": 580.0,
+          "p95_ms": 30877.0
+        },
+        "GET /patients/{id}": {
+          "requests": 66,
+          "failures": 16,
+          "p50_ms": 31000.0,
+          "p95_ms": 31695.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 35,
+          "failures": 12,
+          "p50_ms": 31000.0,
+          "p95_ms": 31000.0
+        },
+        "GET /patients?q=": {
+          "requests": 105,
+          "failures": 16,
+          "p50_ms": 400.0,
+          "p95_ms": 30862.0
+        },
+        "GET /wards": {
+          "requests": 35,
+          "failures": 8,
+          "p50_ms": 550.0,
+          "p95_ms": 30817.0
+        },
+        "POST /admissions": {
+          "requests": 14,
+          "failures": 4,
+          "p50_ms": 31000.0,
+          "p95_ms": 31658.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 9,
+          "failures": 0,
+          "p50_ms": 1100.0,
+          "p95_ms": 1499.0
+        },
+        "POST /appointments": {
+          "requests": 23,
+          "failures": 7,
+          "p50_ms": 31000.0,
+          "p95_ms": 31000.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 5,
+          "failures": 1,
+          "p50_ms": 1700.0,
+          "p95_ms": 31000.0
+        },
+        "POST /patients": {
+          "requests": 32,
+          "failures": 7,
+          "p50_ms": 31000.0,
+          "p95_ms": 31570.0
+        }
+      }
+    }
+  ]
+}

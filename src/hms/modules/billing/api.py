@@ -13,8 +13,9 @@ from hms.modules.billing.schemas import (
 from hms.modules.billing.service import BillingService
 from hms.shared.auth import Role, allow
 from hms.shared.context import ActorDep, BusDep, SessionDep
+from hms.shared.routing import TransactionalRoute
 
-router = APIRouter(prefix="/billing", tags=["billing"])
+router = APIRouter(prefix="/billing", tags=["billing"], route_class=TransactionalRoute)
 
 
 def get_billing_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> BillingService:

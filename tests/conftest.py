@@ -85,15 +85,20 @@ def postgres_url() -> str | None:
     return TEST_DATABASE_URL
 
 
+def reset_database(app: Any) -> None:
+    """Empty every table of a PostgreSQL test database and re-seed the tariffs."""
+    with app.state.db.engine.begin() as connection:
+        connection.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
+    with app.state.db.session_factory.begin() as session:
+        seed_default_tariffs(session)
+
+
 @pytest.fixture
 def client(postgres_url: str | None) -> Iterator[TestClient]:
     """A test client on an empty database."""
     if postgres_url:
         app = create_app(Settings(database_url=postgres_url), LocalKeyVerifier())
-        with app.state.db.engine.begin() as connection:
-            connection.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
-        with app.state.db.session_factory.begin() as session:
-            seed_default_tariffs(session)
+        reset_database(app)
     else:
         settings = Settings(database_url="sqlite://", auto_create_schema=True)
         app = create_app(settings, LocalKeyVerifier())

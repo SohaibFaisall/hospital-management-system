@@ -1,0 +1,46 @@
+# Load tests
+
+A Locust model of a hospital working day, run at stepped load. The same model will
+measure Phase 2 (microservices), so the two architectures are compared like for like.
+
+## What one simulated staff member does
+
+| Weight | Task | Role | Writes to the audit chain? |
+|---:|---|---|---|
+| 10 | Search patients by name | receptionist | no |
+| 8 | Open a patient record | nurse | yes (record view) |
+| 4 | Ward census | nurse | no |
+| 3 | FHIR export of a record | doctor | yes |
+| 3 | Register a patient | receptionist | yes |
+| 3 | Book an appointment | receptionist | yes |
+| 2 | Inpatient stay: admit → discharge (invoice issued) → bed cleaned | doctor, nurse | yes |
+| 2 | Billing worklist | billing | no |
+| 1 | Settle an invoice (a 422 when two clerks race is correct, not a failure) | billing | yes |
+
+Each staff member waits 0.5–2 s between tasks. Every request carries a real
+Keycloak token for its role.
+
+## Running it
+
+PostgreSQL and Keycloak must be up, with Synthea patients imported. Start the API on
+a port nothing else uses (a `--reload` dev server on the same port would take part
+of the traffic, see ADR-0011):
+
+```powershell
+pip install -e ".[load]"
+uvicorn hms.main:create_app --factory --host 127.0.0.1 --port 8100 --workers 4 --log-level warning
+python loadtests/run_baseline.py --host http://127.0.0.1:8100 --label "what you are testing"
+```
+
+Each run starts with a 20 s unmeasured warm-up (every worker fetches Keycloak's
+signing keys and opens connections), then runs each step for 60 s. Results go to
+`loadtests/results/<timestamp>/`: `summary.md`, `summary.json` and Locust's raw CSVs.
+
+## Results so far
+
+| Run | What it shows |
+|---|---|
+| [`20261220-180922-before-fix`](results/20261220-180922-before-fix/summary.md) | Deadlock at 200 staff: 9.8 req/s, 31 s timeouts |
+| [`20261220-181532-after-fix`](results/20261220-181532-after-fix/summary.md) | 97 req/s at 200 staff, no failures; the audit chain is the ceiling |
+
+The analysis is in [ADR-0011](../docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md).

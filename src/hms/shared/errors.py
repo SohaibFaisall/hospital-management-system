@@ -49,6 +49,8 @@ def register_error_handlers(app: FastAPI) -> None:
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
         # RFC 6750: a 401 tells the client which authentication scheme to use.
         headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
+        if exc.status_code == 503:
+            headers = {"Retry-After": "1"}  # transient: overload or an unreachable dependency
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": type(exc).__name__, "detail": exc.message},

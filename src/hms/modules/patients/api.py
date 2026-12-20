@@ -7,8 +7,9 @@ from hms.modules.patients.schemas import PatientCreate, PatientRead
 from hms.modules.patients.service import PatientService
 from hms.shared.auth import CLINICAL_STAFF, Role, allow
 from hms.shared.context import ActorDep, BusDep, SessionDep
+from hms.shared.routing import TransactionalRoute
 
-router = APIRouter(prefix="/patients", tags=["patients"])
+router = APIRouter(prefix="/patients", tags=["patients"], route_class=TransactionalRoute)
 
 
 def get_patient_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> PatientService:

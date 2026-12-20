@@ -1,0 +1,10 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+GET,GET /patients?q=,LocustBadStatusCode(code=500),16,2026-12-20T15:14:44Z,2026-12-20T15:14:45Z
+GET,GET /patients/{id}/fhir,LocustBadStatusCode(code=500),12,2026-12-20T15:14:44Z,2026-12-20T15:14:45Z
+GET,GET /wards,LocustBadStatusCode(code=500),8,2026-12-20T15:14:44Z,2026-12-20T15:14:45Z
+GET,GET /patients/{id},LocustBadStatusCode(code=500),16,2026-12-20T15:14:44Z,2026-12-20T15:14:45Z
+POST,POST /admissions,LocustBadStatusCode(code=500),4,2026-12-20T15:14:44Z,2026-12-20T15:14:44Z
+POST,POST /appointments,LocustBadStatusCode(code=500),7,2026-12-20T15:14:44Z,2026-12-20T15:14:44Z
+GET,GET /billing/accounts,LocustBadStatusCode(code=500),8,2026-12-20T15:14:44Z,2026-12-20T15:14:45Z
+POST,POST /billing/accounts/{id}/payments,LocustBadStatusCode(code=500),1,2026-12-20T15:14:44Z,2026-12-20T15:14:44Z
+POST,POST /patients,LocustBadStatusCode(code=500),7,2026-12-20T15:14:44Z,2026-12-20T15:14:45Z

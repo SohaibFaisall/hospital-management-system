@@ -159,8 +159,8 @@ audit entry cannot happen ([ADR-0003](../adr/0003-in-process-event-bus.md)).
 
 | Experiment | Metric | Tooling |
 |---|---|---|
-| Morning outpatient rush | p50/p95 latency, throughput | k6 |
-| Mass-casualty admissions | error rate under burst load | k6 |
+| Mixed hospital day, stepped load | p50/p95 latency, throughput, errors | Locust ([baseline done](../../loadtests/README.md)) |
+| Mass-casualty admissions | error rate under burst load | Locust |
 | Service failure (billing down) | can patients still be admitted? | chaos script |
 | Resource cost at equal load | CPU, RAM | Prometheus |
 | Change effort | files/LOC touched to add one feature | git diff stats |

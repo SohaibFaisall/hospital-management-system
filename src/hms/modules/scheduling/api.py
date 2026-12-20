@@ -13,8 +13,9 @@ from hms.modules.scheduling.schemas import (
 from hms.modules.scheduling.service import SchedulingService
 from hms.shared.auth import CLINICAL_STAFF, Role, allow
 from hms.shared.context import ActorDep, BusDep, SessionDep
+from hms.shared.routing import TransactionalRoute
 
-router = APIRouter(tags=["scheduling"])
+router = APIRouter(tags=["scheduling"], route_class=TransactionalRoute)
 
 
 def get_scheduling_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> SchedulingService:

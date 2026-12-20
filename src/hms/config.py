@@ -16,6 +16,14 @@ class Settings(BaseSettings):
     # Create tables straight from the models, skipping migrations. Throwaway test DBs only.
     auto_create_schema: bool = False
 
+    # Capacity per worker process. Defaults are SQLAlchemy's and AnyIO's own; see ADR-0011
+    # for how these pools and the audit lock interact under load.
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: float = 30.0
+    threadpool_size: int = 40  # threads that run synchronous endpoints
+    audit_lock_timeout_ms: int = 5000  # give up waiting for the audit chain: 503, not a hang
+
     # Billing. Synthetic prices; bed days are counted at midnight in the hospital's timezone.
     billing_currency: str = "GBP"
     hospital_timezone: str = "Europe/London"

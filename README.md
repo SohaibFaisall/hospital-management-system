@@ -28,6 +28,7 @@ Design properties, each backed by tests:
 - **Safe under concurrency.** Ten simultaneous bookings for one slot give exactly one winner, and the audit chain stays intact under parallel writes ([ADR-0006](docs/adr/0006-postgresql-migrations-and-concurrency.md)). A bed can never hold two patients, and crossing transfers can't deadlock ([ADR-0007](docs/adr/0007-bed-management-state-machine.md)).
 - **Every endpoint is protected.** A test calls every endpoint without a token and fails the build if one answers. Admins can't read patient records, and auditors see only the audit log ([ADR-0008](docs/adr/0008-keycloak-oidc-and-role-based-access.md)).
 - **Billing can't double-charge.** Redelivered events are processed once, and concurrent payments can't overpay: a test showed that without the lock, 10 cashiers would all have succeeded ([ADR-0009](docs/adr/0009-billing-as-a-choreographed-saga.md)).
+- **Load-tested, and a deadlock found and fixed.** At 200 simulated staff the first version stalled at 9.8 req/s; the fix serves 97 req/s with no failures ([ADR-0011](docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md)).
 - **Append-only audit at the database level.** A PostgreSQL trigger rejects edits, and the hash chain catches anyone who disables it.
 
 ## Quick start
@@ -163,6 +164,7 @@ src/hms/
     └── audit/
 migrations/              # Alembic migrations
 tests/                   # API, concurrency and architecture tests
+loadtests/               # Locust traffic model, stepped-load runner, results
 compose.yaml             # PostgreSQL + Keycloak for development
 docker/keycloak/         # the hms realm: roles, clients, demo users
 docs/
@@ -181,7 +183,8 @@ broker messages.
 - [x] **Phase 1c:** PostgreSQL in Docker, Alembic migrations, concurrency control
 - [x] **Phase 1d:** Synthea synthetic data import
 - [ ] **Phase 2:** Extract modules into services with a transactional outbox and a broker
-- [ ] **Phase 3:** Load tests (k6), chaos tests, observability, written report
+- [x] **Phase 1e:** Load-test baseline (Locust): found and fixed a pool deadlock; the audit chain is the measured ceiling ([results](loadtests/README.md))
+- [ ] **Phase 3:** Chaos tests, observability, written report
 
 ## Documentation
 
@@ -196,3 +199,4 @@ broker messages.
 - [ADR-0008: Keycloak OIDC and role-based access](docs/adr/0008-keycloak-oidc-and-role-based-access.md)
 - [ADR-0009: Billing as a choreographed saga](docs/adr/0009-billing-as-a-choreographed-saga.md)
 - [ADR-0010: Synthea import through the service layer](docs/adr/0010-synthea-import-through-the-service-layer.md)
+- [ADR-0011: Commit before serialising, bound audit waits](docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md)

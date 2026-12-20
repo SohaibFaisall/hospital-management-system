@@ -1,7 +1,10 @@
 """Application factory. Run with: uvicorn hms.main:create_app --factory --reload"""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 
+from anyio import to_thread
 from fastapi import FastAPI
 
 from hms.config import Settings, get_settings
@@ -21,7 +24,7 @@ from hms.shared.events import EventBus
 def create_event_bus(settings: Settings) -> EventBus:
     """The in-process bus with every subscriber wired: shared by the API and batch tools."""
     bus = EventBus()
-    audit.register(bus)
+    audit.register(bus, settings.audit_lock_timeout_ms)
     billing.BillingSaga(
         bus, settings.billing_currency, ZoneInfo(settings.hospital_timezone)
     ).register()
@@ -34,7 +37,12 @@ def create_app(
     """`token_verifier` lets tests sign their own tokens instead of running Keycloak."""
     settings = settings or get_settings()
 
-    database = Database(settings.database_url)
+    database = Database(
+        settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout_seconds=settings.db_pool_timeout_seconds,
+    )
     if settings.auto_create_schema:
         # In-memory test databases only. Real databases are managed by Alembic migrations.
         database.create_schema()
@@ -43,7 +51,13 @@ def create_app(
 
     bus = create_event_bus(settings)
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        to_thread.current_default_thread_limiter().total_tokens = settings.threadpool_size
+        yield
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Hospital Management System",
         version="0.1.0",
         description=(

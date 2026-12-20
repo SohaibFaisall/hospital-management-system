@@ -19,8 +19,9 @@ from hms.modules.admissions.schemas import (
 from hms.modules.admissions.service import AdmissionsService
 from hms.shared.auth import CLINICAL_STAFF, Role, allow
 from hms.shared.context import ActorDep, BusDep, SessionDep
+from hms.shared.routing import TransactionalRoute
 
-router = APIRouter(tags=["admissions"])
+router = APIRouter(tags=["admissions"], route_class=TransactionalRoute)
 
 
 def get_admissions_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> AdmissionsService:

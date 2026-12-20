@@ -7,9 +7,10 @@ from pydantic import BaseModel
 from hms.modules.audit import service
 from hms.shared.auth import Role, allow
 from hms.shared.context import SessionDep
+from hms.shared.routing import TransactionalRoute
 from hms.shared.time import UtcDatetime
 
-router = APIRouter(prefix="/audit", tags=["audit"])
+router = APIRouter(prefix="/audit", tags=["audit"], route_class=TransactionalRoute)
 
 
 class AuditEntryRead(BaseModel):
