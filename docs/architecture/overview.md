@@ -76,6 +76,11 @@ flowchart LR
         s_api[api] --> s_svc[service] --> s_db[(practitioners,
         appointments)]
     end
+    subgraph admissions[Admissions & Beds module]
+        ad_api[api] --> ad_svc[service] --> ad_db[(wards, beds,
+        admissions,
+        bed_assignments)]
+    end
     subgraph audit[Audit module]
         a_api[api] --> a_svc[service] --> a_db[(audit_log
         hash-chained)]
@@ -85,7 +90,11 @@ flowchart LR
 
     s_svc -- "public.patient_exists()" --> p_svc
     p_svc -- PatientRegistered, PatientRecordViewed --> bus
+    ad_svc -- "public.patient_exists()" --> p_svc
+    ad_svc -- "public.practitioner_exists()" --> s_svc
     s_svc -- AppointmentBooked, AppointmentCancelled --> bus
+    ad_svc -- PatientAdmitted, PatientTransferred,
+    PatientDischarged, BedStatusChanged --> bus
     bus -- every event --> a_svc
 ```
 
@@ -97,7 +106,7 @@ flowchart LR
 | Scheduling | ✅ Built | Practitioners, appointments, double-booking prevention |
 | Audit | ✅ Built | Append-only, tamper-evident log of every domain event |
 | Identity & Access | Planned | OIDC (Keycloak), role- and attribute-based access |
-| Admissions & Beds | Planned | Admit / transfer / discharge state machine |
+| Admissions & Beds | ✅ Built | Admit / transfer / discharge, bed state machine, deadlock-free locking ([ADR-0007](../adr/0007-bed-management-state-machine.md)) |
 | Clinical Records | Planned | Encounters, diagnoses, prescriptions (FHIR) |
 | Pharmacy | Planned | Stock, dispensing, outbox-driven events |
 | Billing | Planned | Saga across admission → treatment → invoice |
@@ -137,7 +146,7 @@ audit entry cannot happen ([ADR-0003](../adr/0003-in-process-event-bus.md)).
 | Data | Synthetic only ([ADR-0004](../adr/0004-synthetic-data-only.md)) | Synthea bulk load |
 | Interop | FHIR R4 `Patient` export | Encounter, Observation, MedicationRequest |
 | Schema | Alembic migrations, `alembic check` in tests | — |
-| Concurrency | Row lock per practitioner, advisory lock on audit chain | Exclusion constraint for patient overlaps |
+| Concurrency | Row locks (practitioner; beds in ID order), partial unique indexes, advisory lock on audit chain | Exclusion constraint for patient overlaps |
 
 ## Evaluation plan
 

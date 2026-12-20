@@ -3,9 +3,10 @@
 Used by Alembic to compare the models with the database. Add each new module here.
 """
 
+from hms.modules.admissions import models as admissions_models
 from hms.modules.audit import models as audit_models
 from hms.modules.patients import models as patients_models
 from hms.modules.scheduling import models as scheduling_models
 from hms.shared.db import Base
 
-__all__ = ["Base", "audit_models", "patients_models", "scheduling_models"]
+__all__ = ["Base", "admissions_models", "audit_models", "patients_models", "scheduling_models"]

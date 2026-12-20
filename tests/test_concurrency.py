@@ -79,3 +79,78 @@ def test_audit_chain_stays_intact_under_concurrent_writes(client):
         "entries_checked": PARALLEL_REQUESTS,
         "first_invalid_entry_id": None,
     }
+
+
+def _ward_with_beds(client: TestClient, count: int) -> list[str]:
+    ward = client.post(
+        "/wards", json={"code": "RACE", "name": "Race", "ward_type": "general"}
+    ).json()
+    return [
+        client.post(f"/wards/{ward['id']}/beds", json={"label": f"B{i}"}).json()["id"]
+        for i in range(count)
+    ]
+
+
+def test_same_bed_admitted_concurrently_has_exactly_one_winner(client):
+    (bed_id,) = _ward_with_beds(client, 1)
+    patients = [
+        register_patient(client, given_name=f"Inpatient{i}", birth_date=f"1970-03-{i + 1:02d}")
+        for i in range(PARALLEL_REQUESTS)
+    ]
+
+    statuses = fire_simultaneously(
+        client,
+        [
+            ("/admissions", {"patient_id": p["id"], "bed_id": bed_id, "reason": "Race"})
+            for p in patients
+        ],
+    )
+
+    assert Counter(statuses) == {201: 1, 409: PARALLEL_REQUESTS - 1}
+
+
+def test_same_patient_admitted_concurrently_to_different_beds_once(client):
+    beds = _ward_with_beds(client, PARALLEL_REQUESTS)
+    patient = register_patient(client)
+
+    statuses = fire_simultaneously(
+        client,
+        [
+            ("/admissions", {"patient_id": patient["id"], "bed_id": bed_id, "reason": "Race"})
+            for bed_id in beds
+        ],
+    )
+
+    assert Counter(statuses) == {201: 1, 409: PARALLEL_REQUESTS - 1}
+    occupied = client.get("/admissions", params={"status": "admitted"}).json()
+    assert len(occupied) == 1
+
+
+def test_crossing_transfers_do_not_deadlock(client):
+    """Patient A (bed 1) -> bed 2 while patient B (bed 2) -> bed 1, many times at once.
+
+    Each transfer locks both beds. Locked in request order, the two would wait on each
+    other forever (PostgreSQL kills one: a 500). Locked in ID order, one simply waits.
+    Both targets are occupied, so every request must end in a clean 409.
+    """
+    first, second = _ward_with_beds(client, 2)
+    a = client.post(
+        "/admissions",
+        json={"patient_id": register_patient(client)["id"], "bed_id": first, "reason": "x"},
+    ).json()
+    b = client.post(
+        "/admissions",
+        json={
+            "patient_id": register_patient(client, given_name="Zara")["id"],
+            "bed_id": second,
+            "reason": "x",
+        },
+    ).json()
+
+    requests = [
+        (f"/admissions/{a['id']}/transfer", {"to_bed_id": second, "reason": "swap"}),
+        (f"/admissions/{b['id']}/transfer", {"to_bed_id": first, "reason": "swap"}),
+    ] * (PARALLEL_REQUESTS // 2)
+    statuses = fire_simultaneously(client, requests)
+
+    assert statuses == [409] * len(requests)

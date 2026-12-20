@@ -15,6 +15,7 @@ microservices, to measure the trade-offs between the two on a realistic domain.
 |---|---|
 | **Patients** | Registration with MRN, duplicate detection, search, **HL7 FHIR R4** export |
 | **Scheduling** | Practitioners, appointment booking, cancellation, double-booking prevention for doctors *and* patients, timezone-safe |
+| **Admissions & Beds** | Wards with live bed census, admit / transfer / discharge, bed state machine with cleaning step, full bed-movement history |
 | **Audit** | Every change **and every record view** is logged with the actor, in a **SHA-256 hash chain** that detects tampering |
 
 Design properties, each backed by tests:
@@ -22,7 +23,7 @@ Design properties, each backed by tests:
 - **Module boundaries are enforced.** A test fails the build if one module imports another's internals ([ADR-0001](docs/adr/0001-modular-monolith-first.md)).
 - **No change without an audit entry.** Business writes and audit entries share one transaction ([ADR-0003](docs/adr/0003-in-process-event-bus.md)).
 - **No false success.** The transaction commits *before* the response is sent, so a failed commit can never reach the client as `201 Created`.
-- **Safe under concurrency.** Ten simultaneous bookings for one slot give exactly one winner, and the audit chain stays intact under parallel writes ([ADR-0006](docs/adr/0006-postgresql-migrations-and-concurrency.md)).
+- **Safe under concurrency.** Ten simultaneous bookings for one slot give exactly one winner, and the audit chain stays intact under parallel writes ([ADR-0006](docs/adr/0006-postgresql-migrations-and-concurrency.md)). A bed can never hold two patients, and crossing transfers can't deadlock ([ADR-0007](docs/adr/0007-bed-management-state-machine.md)).
 - **Append-only audit at the database level.** A PostgreSQL trigger rejects edits, and the hash chain catches anyone who disables it.
 
 ## Quick start
@@ -92,6 +93,16 @@ curl http://127.0.0.1:8000/audit/verify
 | `POST` | `/appointments` | Book an appointment |
 | `POST` | `/appointments/{id}/cancel` | Cancel an appointment |
 | `GET` | `/appointments?practitioner_id=&day=` | A practitioner's day |
+| `POST` | `/wards` | Create a ward |
+| `GET` | `/wards` | Wards with live bed census |
+| `POST` | `/wards/{id}/beds` | Add a bed |
+| `GET` | `/wards/{id}/beds?status=` | Beds in a ward |
+| `POST` | `/beds/{id}/status` | Housekeeping: cleaned, out of service |
+| `POST` | `/admissions` | Admit a patient to a bed |
+| `GET` | `/admissions?status=&ward_id=&patient_id=` | Find admissions |
+| `GET` | `/admissions/{id}` | Admission with bed-movement history |
+| `POST` | `/admissions/{id}/transfer` | Move the patient to another bed |
+| `POST` | `/admissions/{id}/discharge` | Discharge with a disposition |
 | `GET` | `/audit?subject_id=` | Audit trail, for example for one patient |
 | `GET` | `/audit/verify` | Verify the hash chain |
 
@@ -106,6 +117,7 @@ src/hms/
 └── modules/
     ├── patients/        # models · schemas · service · api · events · public · fhir
     ├── scheduling/
+    ├── admissions/      # wards, beds, admit / transfer / discharge
     └── audit/
 migrations/              # Alembic migrations
 tests/                   # API, concurrency and architecture tests
@@ -122,7 +134,8 @@ broker messages.
 ## Roadmap
 
 - [x] **Phase 1a:** Patients, Scheduling, Audit, architecture docs and ADRs
-- [ ] **Phase 1b:** Identity (Keycloak OIDC + roles), Admissions & Beds, Billing saga
+- [x] **Phase 1b (part):** Admissions & Beds
+- [ ] **Phase 1b (rest):** Identity (Keycloak OIDC + roles), Billing saga
 - [x] **Phase 1c:** PostgreSQL in Docker, Alembic migrations, concurrency control
 - [ ] **Phase 1d:** Synthea synthetic data import
 - [ ] **Phase 2:** Extract modules into services with a transactional outbox and a broker
@@ -137,3 +150,4 @@ broker messages.
 - [ADR-0004: Synthetic data only](docs/adr/0004-synthetic-data-only.md)
 - [ADR-0005: Modules own their data](docs/adr/0005-modules-own-their-data.md)
 - [ADR-0006: PostgreSQL, migrations and concurrency](docs/adr/0006-postgresql-migrations-and-concurrency.md)
+- [ADR-0007: Bed management state machine](docs/adr/0007-bed-management-state-machine.md)

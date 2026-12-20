@@ -3,6 +3,7 @@
 from fastapi import FastAPI
 
 from hms.config import Settings, get_settings
+from hms.modules.admissions.api import router as admissions_router
 from hms.modules.audit import service as audit
 from hms.modules.audit.api import router as audit_router
 from hms.modules.patients.api import router as patients_router
@@ -35,6 +36,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
     app.include_router(patients_router)
     app.include_router(scheduling_router)
+    app.include_router(admissions_router)
     app.include_router(audit_router)
 
     @app.get("/health", tags=["ops"])

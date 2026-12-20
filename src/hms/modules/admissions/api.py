@@ -1,0 +1,95 @@
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query
+
+from hms.modules.admissions.models import AdmissionStatus, BedStatus
+from hms.modules.admissions.schemas import (
+    AdmissionCreate,
+    AdmissionRead,
+    BedCreate,
+    BedRead,
+    BedStatusChange,
+    DischargeRequest,
+    TransferRequest,
+    WardCreate,
+    WardRead,
+    WardWithCensus,
+)
+from hms.modules.admissions.service import AdmissionsService
+from hms.shared.context import ActorDep, BusDep, SessionDep
+
+router = APIRouter(tags=["admissions"])
+
+
+def get_admissions_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> AdmissionsService:
+    return AdmissionsService(session, bus, actor)
+
+
+ServiceDep = Annotated[AdmissionsService, Depends(get_admissions_service)]
+
+
+# --- Wards and beds ----------------------------------------------------------
+
+
+@router.post("/wards", status_code=201, response_model=WardRead)
+def create_ward(data: WardCreate, service: ServiceDep) -> Any:
+    return service.create_ward(data)
+
+
+@router.get("/wards", response_model=list[WardWithCensus], summary="Wards with live bed census")
+def list_wards(service: ServiceDep) -> Any:
+    return [
+        WardWithCensus(
+            id=ward.id, code=ward.code, name=ward.name, ward_type=ward.ward_type, census=census
+        )
+        for ward, census in service.list_wards_with_census()
+    ]
+
+
+@router.post("/wards/{ward_id}/beds", status_code=201, response_model=BedRead)
+def add_bed(ward_id: str, data: BedCreate, service: ServiceDep) -> Any:
+    return service.add_bed(ward_id, data)
+
+
+@router.get("/wards/{ward_id}/beds", response_model=list[BedRead])
+def list_beds(ward_id: str, service: ServiceDep, status: BedStatus | None = None) -> Any:
+    return service.list_beds(ward_id, status)
+
+
+@router.post("/beds/{bed_id}/status", response_model=BedRead, summary="Housekeeping status change")
+def change_bed_status(bed_id: str, data: BedStatusChange, service: ServiceDep) -> Any:
+    return service.change_bed_status(bed_id, data)
+
+
+# --- Admissions --------------------------------------------------------------
+
+
+@router.post("/admissions", status_code=201, response_model=AdmissionRead)
+def admit_patient(data: AdmissionCreate, service: ServiceDep) -> Any:
+    return service.admit(data)
+
+
+@router.get("/admissions", response_model=list[AdmissionRead])
+def list_admissions(
+    service: ServiceDep,
+    status: AdmissionStatus | None = None,
+    patient_id: str | None = None,
+    ward_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> Any:
+    return service.list_admissions(status, patient_id, ward_id, limit)
+
+
+@router.get("/admissions/{admission_id}", response_model=AdmissionRead)
+def get_admission(admission_id: str, service: ServiceDep) -> Any:
+    return service.get_admission(admission_id)
+
+
+@router.post("/admissions/{admission_id}/transfer", response_model=AdmissionRead)
+def transfer_patient(admission_id: str, data: TransferRequest, service: ServiceDep) -> Any:
+    return service.transfer(admission_id, data)
+
+
+@router.post("/admissions/{admission_id}/discharge", response_model=AdmissionRead)
+def discharge_patient(admission_id: str, data: DischargeRequest, service: ServiceDep) -> Any:
+    return service.discharge(admission_id, data)
