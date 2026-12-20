@@ -18,6 +18,16 @@ from hms.shared.errors import register_error_handlers
 from hms.shared.events import EventBus
 
 
+def create_event_bus(settings: Settings) -> EventBus:
+    """The in-process bus with every subscriber wired: shared by the API and batch tools."""
+    bus = EventBus()
+    audit.register(bus)
+    billing.BillingSaga(
+        bus, settings.billing_currency, ZoneInfo(settings.hospital_timezone)
+    ).register()
+    return bus
+
+
 def create_app(
     settings: Settings | None = None, token_verifier: TokenVerifier | None = None
 ) -> FastAPI:
@@ -31,11 +41,7 @@ def create_app(
         with database.session_factory.begin() as session:
             billing.seed_default_tariffs(session)
 
-    bus = EventBus()
-    audit.register(bus)
-    billing.BillingSaga(
-        bus, settings.billing_currency, ZoneInfo(settings.hospital_timezone)
-    ).register()
+    bus = create_event_bus(settings)
 
     app = FastAPI(
         title="Hospital Management System",

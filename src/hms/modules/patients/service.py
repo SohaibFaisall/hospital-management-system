@@ -55,10 +55,14 @@ class PatientService:
         return list(self.session.scalars(statement))
 
     def _find_possible_duplicate(self, data: PatientCreate) -> Patient | None:
-        """Same name and birth date, ignoring case. A simple master-patient-index rule."""
+        """Same name and birth date, ignoring case. A simple master-patient-index rule.
+
+        Both sides are lowercased by the database. Mixing Python's lower() with SQL's
+        let "Óscar" through twice on SQLite, whose lower() only folds A-Z.
+        """
         statement = select(Patient).where(
-            func.lower(Patient.given_name) == data.given_name.lower(),
-            func.lower(Patient.family_name) == data.family_name.lower(),
+            func.lower(Patient.given_name) == func.lower(data.given_name),
+            func.lower(Patient.family_name) == func.lower(data.family_name),
             Patient.birth_date == data.birth_date,
         )
         return self.session.scalars(statement).first()

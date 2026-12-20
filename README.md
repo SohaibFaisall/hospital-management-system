@@ -53,6 +53,16 @@ uvicorn hms.main:create_app --factory --reload
 
 Open **http://127.0.0.1:8000/docs** for interactive API docs.
 
+### Load synthetic patients (optional)
+
+Generate patients with [Synthea](https://github.com/synthetichealth/synthea) (needs Java 17+), then import them.
+Only records carrying Synthea's identifier are accepted ([ADR-0010](docs/adr/0010-synthea-import-through-the-service-layer.md)).
+
+```powershell
+java -jar synthea-with-dependencies.jar -p 1000 --exporter.fhir.export true
+python -m hms.tools.synthea_import output\fhir
+```
+
 ### Tests
 
 ```powershell
@@ -144,6 +154,7 @@ src/hms/
 ├── config.py            # HMS_* settings
 ├── db_models.py         # registers all models for Alembic
 ├── shared/              # auth, db session, event bus, errors, time, request context
+├── tools/               # command-line tools: Synthea FHIR import
 └── modules/
     ├── patients/        # models · schemas · service · api · events · public · fhir
     ├── scheduling/
@@ -168,7 +179,7 @@ broker messages.
 - [x] **Phase 1a:** Patients, Scheduling, Audit, architecture docs and ADRs
 - [x] **Phase 1b:** Admissions & Beds; identity with Keycloak OIDC and role-based access; billing saga
 - [x] **Phase 1c:** PostgreSQL in Docker, Alembic migrations, concurrency control
-- [ ] **Phase 1d:** Synthea synthetic data import
+- [x] **Phase 1d:** Synthea synthetic data import
 - [ ] **Phase 2:** Extract modules into services with a transactional outbox and a broker
 - [ ] **Phase 3:** Load tests (k6), chaos tests, observability, written report
 
@@ -184,3 +195,4 @@ broker messages.
 - [ADR-0007: Bed management state machine](docs/adr/0007-bed-management-state-machine.md)
 - [ADR-0008: Keycloak OIDC and role-based access](docs/adr/0008-keycloak-oidc-and-role-based-access.md)
 - [ADR-0009: Billing as a choreographed saga](docs/adr/0009-billing-as-a-choreographed-saga.md)
+- [ADR-0010: Synthea import through the service layer](docs/adr/0010-synthea-import-through-the-service-layer.md)

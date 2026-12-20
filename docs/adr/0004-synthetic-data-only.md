@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
+- **Enforced by:** ADR-0010 (the importer refuses non-Synthea patients)
 
 ## Context
 

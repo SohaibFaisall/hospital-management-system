@@ -11,6 +11,16 @@ def test_register_assigns_id_and_mrn(client):
     assert patient["created_at"].endswith("Z") or patient["created_at"].endswith("+00:00")
 
 
+def test_duplicate_detection_handles_accented_names(client):
+    """Found by the Synthea import: "Óscar Araña" was registered twice on SQLite."""
+    patient = {"given_name": "Óscar", "family_name": "Araña", "birth_date": "1999-10-22"}
+    register_patient(client, **patient)
+
+    response = client.post("/patients", json=patient | {"gender": "male"})
+
+    assert response.status_code == 409
+
+
 def test_duplicate_registration_is_rejected_case_insensitively(client):
     first = register_patient(client)
 

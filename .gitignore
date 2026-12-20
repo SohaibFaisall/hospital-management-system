@@ -5,3 +5,7 @@ __pycache__/
 .ruff_cache/
 *.db
 .env
+
+# Synthea output and jar (synthetic, regenerated on demand)
+output/
+synthea*.jar
