@@ -44,6 +44,9 @@ class EventBus:
 
     A handler failure raises and rolls back the whole request, so a change can
     never be committed without its audit entry.
+
+    Catch-all handlers (the audit log) run first. When a handler reacts by publishing
+    a follow-up event (discharge -> invoice), the cause is recorded before the effect.
     """
 
     def __init__(self) -> None:
@@ -57,7 +60,7 @@ class EventBus:
         self._catch_all.append(handler)
 
     def publish(self, event: DomainEvent, session: Session) -> None:
-        for handler in self._handlers[type(event)]:
-            handler(event, session)
         for handler in self._catch_all:
+            handler(event, session)
+        for handler in self._handlers[type(event)]:
             handler(event, session)

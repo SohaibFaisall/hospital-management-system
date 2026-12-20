@@ -154,3 +154,12 @@ def test_commit_failure_is_reported_to_the_client(client):
 
     assert response.status_code == 500
     assert client.get("/patients", params={"q": "omar"}).json() == []
+
+
+def test_redelivered_event_is_recorded_once(client):
+    event = DomainEvent(actor="broker.test")
+    for _ in range(2):
+        with client.app.state.db.session_factory.begin() as session:
+            client.app.state.bus.publish(event, session)
+
+    assert client.get("/audit/verify").json()["entries_checked"] == 1

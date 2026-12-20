@@ -161,3 +161,29 @@ def test_crossing_transfers_do_not_deadlock(client):
     statuses = fire_simultaneously(client, requests)
 
     assert statuses == [409] * len(requests)
+
+
+def test_concurrent_payments_never_overpay_an_invoice(client):
+    """Ten cashiers each try to settle the full balance at once: exactly one succeeds."""
+    (bed_id,) = _ward_with_beds(client, 1)
+    patient = register_patient(client)
+    admission = client.post(
+        "/admissions", json={"patient_id": patient["id"], "bed_id": bed_id, "reason": "x"}
+    ).json()
+    client.post(f"/admissions/{admission['id']}/discharge", json={"disposition": "home"})
+    (account,) = client.get("/billing/accounts", params={"patient_id": patient["id"]}).json()
+
+    statuses = fire_simultaneously(
+        client,
+        [
+            (
+                f"/billing/accounts/{account['id']}/payments",
+                {"amount_minor": account["balance_minor"], "method": "card"},
+            )
+        ]
+        * PARALLEL_REQUESTS,
+    )
+
+    assert Counter(statuses) == {201: 1, 422: PARALLEL_REQUESTS - 1}
+    settled = client.get(f"/billing/accounts/{account['id']}").json()
+    assert (settled["status"], settled["paid_minor"]) == ("paid", account["total_minor"])

@@ -75,6 +75,10 @@ class DischargeRequest(BaseModel):
     summary: str | None = Field(default=None, max_length=2000)
 
 
+class CancelAdmissionRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500, description="Why it was entered in error")
+
+
 class BedMovementRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -96,4 +100,6 @@ class AdmissionRead(BaseModel):
     discharged_at: UtcDatetime | None
     disposition: Disposition | None
     discharge_summary: str | None
+    cancelled_at: UtcDatetime | None
+    cancellation_reason: str | None
     movements: list[BedMovementRead]

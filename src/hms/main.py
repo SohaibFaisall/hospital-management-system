@@ -1,11 +1,15 @@
 """Application factory. Run with: uvicorn hms.main:create_app --factory --reload"""
 
+from zoneinfo import ZoneInfo
+
 from fastapi import FastAPI
 
 from hms.config import Settings, get_settings
 from hms.modules.admissions.api import router as admissions_router
 from hms.modules.audit import service as audit
 from hms.modules.audit.api import router as audit_router
+from hms.modules.billing import service as billing
+from hms.modules.billing.api import router as billing_router
 from hms.modules.patients.api import router as patients_router
 from hms.modules.scheduling.api import router as scheduling_router
 from hms.shared.auth import JwksTokenVerifier, TokenVerifier
@@ -24,9 +28,14 @@ def create_app(
     if settings.auto_create_schema:
         # In-memory test databases only. Real databases are managed by Alembic migrations.
         database.create_schema()
+        with database.session_factory.begin() as session:
+            billing.seed_default_tariffs(session)
 
     bus = EventBus()
     audit.register(bus)
+    billing.BillingSaga(
+        bus, settings.billing_currency, ZoneInfo(settings.hospital_timezone)
+    ).register()
 
     app = FastAPI(
         title="Hospital Management System",
@@ -50,6 +59,7 @@ def create_app(
     app.include_router(patients_router)
     app.include_router(scheduling_router)
     app.include_router(admissions_router)
+    app.include_router(billing_router)
     app.include_router(audit_router)
 
     @app.get("/health", tags=["ops"])

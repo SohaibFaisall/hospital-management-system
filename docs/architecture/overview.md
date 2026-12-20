@@ -81,6 +81,10 @@ flowchart LR
         admissions,
         bed_assignments)]
     end
+    subgraph billing[Billing module]
+        b_api[api] --> b_svc[saga handlers] --> b_db[(accounts, segments,
+        charge lines, payments)]
+    end
     subgraph audit[Audit module]
         a_api[api] --> a_svc[service] --> a_db[(audit_log
         hash-chained)]
@@ -94,8 +98,11 @@ flowchart LR
     ad_svc -- "public.practitioner_exists()" --> s_svc
     s_svc -- AppointmentBooked, AppointmentCancelled --> bus
     ad_svc -- PatientAdmitted, PatientTransferred,
-    PatientDischarged, BedStatusChanged --> bus
-    bus -- every event --> a_svc
+    PatientDischarged, AdmissionCancelled --> bus
+    bus -- admission lifecycle --> b_svc
+    b_svc -- InvoiceIssued, InvoicePaid,
+    BillingAccountVoided --> bus
+    bus -- every event, first --> a_svc
 ```
 
 ### Module status
@@ -109,7 +116,7 @@ flowchart LR
 | Admissions & Beds | ✅ Built | Admit / transfer / discharge, bed state machine, deadlock-free locking ([ADR-0007](../adr/0007-bed-management-state-machine.md)) |
 | Clinical Records | Planned | Encounters, diagnoses, prescriptions (FHIR) |
 | Pharmacy | Planned | Stock, dispensing, outbox-driven events |
-| Billing | Planned | Saga across admission → treatment → invoice |
+| Billing | ✅ Built | Choreographed saga over admission events, with compensation ([ADR-0009](../adr/0009-billing-as-a-choreographed-saga.md)) |
 
 ## Key flows
 

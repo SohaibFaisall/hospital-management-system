@@ -27,6 +27,7 @@ class BedStatus(StrEnum):
 class AdmissionStatus(StrEnum):
     ADMITTED = "admitted"
     DISCHARGED = "discharged"
+    CANCELLED = "cancelled"  # entered in error: the stay is voided, not completed
 
 
 class Disposition(StrEnum):
@@ -97,10 +98,15 @@ class Admission(Base):
             f"disposition IS NULL OR disposition IN ({_in(Disposition)})",
             name="ck_admissions_disposition",
         ),
-        # Discharge details are present exactly when the admission is discharged.
+        # Discharge or cancellation details are present exactly when the stay has ended that way.
         CheckConstraint(
-            "(status = 'admitted' AND discharged_at IS NULL AND disposition IS NULL)"
-            " OR (status = 'discharged' AND discharged_at IS NOT NULL AND disposition IS NOT NULL)",
+            "(status = 'admitted' AND discharged_at IS NULL AND disposition IS NULL"
+            " AND cancelled_at IS NULL)"
+            " OR (status = 'discharged' AND discharged_at IS NOT NULL AND disposition IS NOT NULL"
+            " AND cancelled_at IS NULL)"
+            " OR (status = 'cancelled' AND cancelled_at IS NOT NULL"
+            " AND cancellation_reason IS NOT NULL"
+            " AND discharged_at IS NULL AND disposition IS NULL)",
             name="ck_admissions_discharge_consistency",
         ),
     )
@@ -116,6 +122,8 @@ class Admission(Base):
     discharged_at: Mapped[datetime | None]
     disposition: Mapped[str | None] = mapped_column(String(30))
     discharge_summary: Mapped[str | None] = mapped_column(String(2000))
+    cancelled_at: Mapped[datetime | None]
+    cancellation_reason: Mapped[str | None] = mapped_column(String(500))
 
     movements: Mapped[list["BedAssignment"]] = relationship(
         order_by="BedAssignment.started_at", lazy="selectin"

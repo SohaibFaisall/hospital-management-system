@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     # Create tables straight from the models, skipping migrations. Throwaway test DBs only.
     auto_create_schema: bool = False
 
+    # Billing. Synthetic prices; bed days are counted at midnight in the hospital's timezone.
+    billing_currency: str = "GBP"
+    hospital_timezone: str = "Europe/London"
+
     # OpenID Connect (Keycloak). Defaults match compose.yaml and the bundled "hms" realm.
     oidc_issuer: str = "http://127.0.0.1:8080/realms/hms"
     oidc_audience: str = "hms-api"

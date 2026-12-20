@@ -10,11 +10,30 @@
   "ssoSessionIdleTimeout": 1800,
   "roles": {
     "realm": [
-      { "name": "receptionist", "description": "Registers patients and books appointments" },
-      { "name": "nurse", "description": "Reads patient records, manages beds, transfers inpatients" },
-      { "name": "doctor", "description": "Reads records, books, admits, transfers and discharges" },
-      { "name": "admin", "description": "Manages wards, beds and staff. No access to patient records" },
-      { "name": "auditor", "description": "Reads and verifies the audit log only" }
+      {
+        "name": "receptionist",
+        "description": "Registers patients and books appointments"
+      },
+      {
+        "name": "nurse",
+        "description": "Reads patient records, manages beds, transfers inpatients"
+      },
+      {
+        "name": "doctor",
+        "description": "Reads records, books, admits, transfers and discharges"
+      },
+      {
+        "name": "admin",
+        "description": "Manages wards, beds and staff. No access to patient records"
+      },
+      {
+        "name": "auditor",
+        "description": "Reads and verifies the audit log only"
+      },
+      {
+        "name": "billing",
+        "description": "Views billing accounts and records payments. No clinical records"
+      }
     ]
   },
   "clients": [
@@ -38,9 +57,16 @@
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": true,
-      "redirectUris": ["http://127.0.0.1:8000/*", "http://localhost:8000/*"],
-      "webOrigins": ["+"],
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "redirectUris": [
+        "http://127.0.0.1:8000/*",
+        "http://localhost:8000/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "protocolMappers": [
         {
           "name": "audience: hms-api",
@@ -63,8 +89,16 @@
       "email": "reception.rita@hms.example",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
-      "realmRoles": ["receptionist"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hms-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "receptionist"
+      ]
     },
     {
       "username": "nurse.joy",
@@ -73,8 +107,16 @@
       "email": "nurse.joy@hms.example",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
-      "realmRoles": ["nurse"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hms-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "nurse"
+      ]
     },
     {
       "username": "dr.ali",
@@ -83,8 +125,16 @@
       "email": "dr.ali@hms.example",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
-      "realmRoles": ["doctor"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hms-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "doctor"
+      ]
     },
     {
       "username": "admin.sam",
@@ -93,8 +143,16 @@
       "email": "admin.sam@hms.example",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
-      "realmRoles": ["admin"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hms-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "admin"
+      ]
     },
     {
       "username": "auditor.ana",
@@ -103,8 +161,34 @@
       "email": "auditor.ana@hms.example",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "hms-demo", "temporary": false }],
-      "realmRoles": ["auditor"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hms-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "auditor"
+      ]
+    },
+    {
+      "username": "billing.bea",
+      "firstName": "Bea",
+      "lastName": "Billing",
+      "email": "billing.bea@hms.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "hms-demo",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "billing"
+      ]
     }
   ]
 }

@@ -24,6 +24,7 @@ from sqlalchemy import text
 
 from hms.config import Settings
 from hms.main import create_app
+from hms.modules.billing.service import seed_default_tariffs
 from hms.shared.auth import Role, decode
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +67,9 @@ def auth_headers(username: str, *roles: str) -> dict[str, str]:
 DEFAULT_HEADERS = auth_headers("dr.test", *ALL_ROLES)
 
 TABLES = (
-    "audit_log, bed_assignments, admissions, beds, wards, appointments, practitioners, patients"
+    "audit_log, billing_processed_events, billing_payments, billing_charge_lines,"
+    " billing_stay_segments, billing_accounts, tariffs,"
+    " bed_assignments, admissions, beds, wards, appointments, practitioners, patients"
 )
 
 
@@ -89,6 +92,8 @@ def client(postgres_url: str | None) -> Iterator[TestClient]:
         app = create_app(Settings(database_url=postgres_url), LocalKeyVerifier())
         with app.state.db.engine.begin() as connection:
             connection.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
+        with app.state.db.session_factory.begin() as session:
+            seed_default_tariffs(session)
     else:
         settings = Settings(database_url="sqlite://", auto_create_schema=True)
         app = create_app(settings, LocalKeyVerifier())

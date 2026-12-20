@@ -9,6 +9,7 @@ from hms.modules.admissions.schemas import (
     BedCreate,
     BedRead,
     BedStatusChange,
+    CancelAdmissionRequest,
     DischargeRequest,
     TransferRequest,
     WardCreate,
@@ -122,3 +123,13 @@ def transfer_patient(admission_id: str, data: TransferRequest, service: ServiceD
 )
 def discharge_patient(admission_id: str, data: DischargeRequest, service: ServiceDep) -> Any:
     return service.discharge(admission_id, data)
+
+
+@router.post(
+    "/admissions/{admission_id}/cancel",
+    response_model=AdmissionRead,
+    summary="Cancel an admission entered in error (within 24 hours)",
+    dependencies=allow(Role.DOCTOR),
+)
+def cancel_admission(admission_id: str, data: CancelAdmissionRequest, service: ServiceDep) -> Any:
+    return service.cancel(admission_id, data)

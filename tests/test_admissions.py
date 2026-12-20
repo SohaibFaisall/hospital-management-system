@@ -245,7 +245,9 @@ def test_inpatient_journey_lands_in_the_patient_audit_trail(client):
 
     trail = client.get("/audit", params={"subject_id": patient["id"]}).json()
 
+    # Newest first. Billing's invoice follows the discharge that caused it.
     assert [e["event_name"] for e in trail] == [
+        "InvoiceIssued",
         "PatientDischarged",
         "PatientTransferred",
         "PatientAdmitted",

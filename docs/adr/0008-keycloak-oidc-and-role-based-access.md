@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-20
 - **Replaces:** the `X-Actor-Id` header placeholder
+- **Amended by:** ADR-0009 (adds the `billing` role: accounts and payments only)
 
 ## Context
 

@@ -6,7 +6,8 @@ plus its issuer, audience and expiry. Roles come from the token's realm roles.
 
 Least privilege is the default: every route declares the roles allowed to use it.
 An administrator manages wards, beds and staff, but cannot read patient records;
-an auditor reads the audit log and nothing else.
+an auditor reads the audit log and nothing else; billing staff see accounts and
+payments, not clinical records.
 """
 
 from collections.abc import Callable
@@ -35,6 +36,7 @@ class Role(StrEnum):
     DOCTOR = "doctor"
     ADMIN = "admin"
     AUDITOR = "auditor"
+    BILLING = "billing"
 
 
 CLINICAL_STAFF = (Role.RECEPTIONIST, Role.NURSE, Role.DOCTOR)

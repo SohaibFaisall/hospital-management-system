@@ -18,6 +18,8 @@ EXAMPLE_IDS = {
     "{admission_id}": "a1",
     "{ward_id}": "w1",
     "{bed_id}": "b1",
+    "{account_id}": "acc1",
+    "{code}": "ADMISSION",
 }
 
 
@@ -164,10 +166,16 @@ ACCESS_MATRIX = [
     ("GET", "/admissions/a1", {"receptionist", "nurse", "doctor"}),
     ("POST", "/admissions/a1/transfer", {"doctor", "nurse"}),
     ("POST", "/admissions/a1/discharge", {"doctor"}),
+    ("POST", "/admissions/a1/cancel", {"doctor"}),
+    ("GET", "/billing/accounts", {"billing"}),
+    ("GET", "/billing/accounts/acc1", {"billing"}),
+    ("POST", "/billing/accounts/acc1/payments", {"billing"}),
+    ("GET", "/billing/tariffs", {"billing", "admin"}),
+    ("PUT", "/billing/tariffs/ADMISSION", {"admin"}),
     ("GET", "/audit", {"auditor"}),
     ("GET", "/audit/verify", {"auditor"}),
 ]
-ROLES = ("receptionist", "nurse", "doctor", "admin", "auditor")
+ROLES = ("receptionist", "nurse", "doctor", "admin", "auditor", "billing")
 
 
 def test_access_matrix_covers_every_route(client):

@@ -15,12 +15,14 @@ never deadlock. Partial unique indexes back up the two core invariants in the da
 """
 
 from collections.abc import Iterable
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from hms.modules.admissions.events import (
+    AdmissionCancelled,
     BedStatusChanged,
     PatientAdmitted,
     PatientDischarged,
@@ -38,6 +40,7 @@ from hms.modules.admissions.schemas import (
     AdmissionCreate,
     BedCreate,
     BedStatusChange,
+    CancelAdmissionRequest,
     DischargeRequest,
     TransferRequest,
     WardCensus,
@@ -48,6 +51,10 @@ from hms.modules.scheduling import public as scheduling
 from hms.shared.errors import BusinessRuleError, ConflictError, NotFoundError
 from hms.shared.events import EventBus
 from hms.shared.time import utcnow_naive
+
+# An admission "entered in error" may be cancelled only this soon after it was made.
+# Later corrections are clinical events (discharge), not deletions of history.
+CANCELLATION_WINDOW = timedelta(hours=24)
 
 # Manual (housekeeping) bed transitions. Occupancy changes only through admissions.
 HOUSEKEEPING_TRANSITIONS: set[tuple[BedStatus, BedStatus]] = {
@@ -171,6 +178,7 @@ class AdmissionsService:
                 admission_id=admission.id,
                 patient_id=admission.patient_id,
                 ward_id=bed.ward_id,
+                ward_type=self._ward_type(bed),
                 bed_id=bed.id,
                 attending_practitioner_id=admission.attending_practitioner_id,
             ),
@@ -203,6 +211,7 @@ class AdmissionsService:
                 patient_id=admission.patient_id,
                 from_bed_id=from_bed_id,
                 to_bed_id=target.id,
+                to_ward_type=self._ward_type(target),
                 reason=data.reason,
             ),
             self.session,
@@ -229,6 +238,35 @@ class AdmissionsService:
                 patient_id=admission.patient_id,
                 bed_id=bed.id,
                 disposition=data.disposition,
+            ),
+            self.session,
+        )
+        return self._reload(admission)
+
+    def cancel(self, admission_id: str, data: CancelAdmissionRequest) -> Admission:
+        """Void an admission entered in error. Downstream modules compensate (billing voids)."""
+        admission = self._lock_active_admission(admission_id)
+        now = utcnow_naive()
+        if now - admission.admitted_at > CANCELLATION_WINDOW:
+            raise BusinessRuleError(
+                "Admissions older than 24 hours can't be cancelled; discharge the patient instead"
+            )
+        bed = self._lock_beds([admission.current_bed_id])[admission.current_bed_id]
+
+        self._close_current_assignment(admission, now)
+        admission.status = AdmissionStatus.CANCELLED
+        admission.cancelled_at = now
+        admission.cancellation_reason = data.reason
+        bed.status = BedStatus.CLEANING  # someone may have used it: clean before reuse
+        self.session.flush()
+
+        self.bus.publish(
+            AdmissionCancelled(
+                actor=self.actor,
+                admission_id=admission.id,
+                patient_id=admission.patient_id,
+                bed_id=bed.id,
+                reason=data.reason,
             ),
             self.session,
         )
@@ -290,13 +328,18 @@ class AdmissionsService:
             raise BusinessRuleError(f"Admission is already {admission.status}")
         return admission
 
+    def _ward_type(self, bed: Bed) -> str:
+        ward = self.session.get(Ward, bed.ward_id)
+        assert ward is not None  # beds.ward_id is a foreign key
+        return ward.ward_type
+
     def _active_admission_id(self, patient_id: str) -> str | None:
         statement = select(Admission.id).where(
             Admission.patient_id == patient_id, Admission.status == AdmissionStatus.ADMITTED
         )
         return self.session.scalars(statement).first()
 
-    def _close_current_assignment(self, admission: Admission, at) -> None:
+    def _close_current_assignment(self, admission: Admission, at: datetime) -> None:
         open_assignment = self.session.scalars(
             select(BedAssignment).where(
                 BedAssignment.admission_id == admission.id, BedAssignment.ended_at.is_(None)

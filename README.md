@@ -15,7 +15,8 @@ microservices, to measure the trade-offs between the two on a realistic domain.
 |---|---|
 | **Patients** | Registration with MRN, duplicate detection, search, **HL7 FHIR R4** export |
 | **Scheduling** | Practitioners, appointment booking, cancellation, double-booking prevention for doctors *and* patients, timezone-safe |
-| **Admissions & Beds** | Wards with live bed census, admit / transfer / discharge, bed state machine with cleaning step, full bed-movement history |
+| **Admissions & Beds** | Wards with live bed census, admit / transfer / discharge / cancel-in-error, bed state machine with cleaning step, full bed-movement history |
+| **Billing** | Event-driven **saga**: account on admission, bed days by midnight census, invoice on discharge, payments, **compensation** when an admission is cancelled |
 | **Identity & Access** | **Keycloak** login (OpenID Connect, PKCE), five job roles with least-privilege access to every endpoint |
 | **Audit** | Every change **and every record view** is logged with the verified user, in a **SHA-256 hash chain** that detects tampering |
 
@@ -26,6 +27,7 @@ Design properties, each backed by tests:
 - **No false success.** The transaction commits *before* the response is sent, so a failed commit can never reach the client as `201 Created`.
 - **Safe under concurrency.** Ten simultaneous bookings for one slot give exactly one winner, and the audit chain stays intact under parallel writes ([ADR-0006](docs/adr/0006-postgresql-migrations-and-concurrency.md)). A bed can never hold two patients, and crossing transfers can't deadlock ([ADR-0007](docs/adr/0007-bed-management-state-machine.md)).
 - **Every endpoint is protected.** A test calls every endpoint without a token and fails the build if one answers. Admins can't read patient records, and auditors see only the audit log ([ADR-0008](docs/adr/0008-keycloak-oidc-and-role-based-access.md)).
+- **Billing can't double-charge.** Redelivered events are processed once, and concurrent payments can't overpay: a test showed that without the lock, 10 cashiers would all have succeeded ([ADR-0009](docs/adr/0009-billing-as-a-choreographed-saga.md)).
 - **Append-only audit at the database level.** A PostgreSQL trigger rejects edits, and the hash chain catches anyone who disables it.
 
 ## Quick start
@@ -84,6 +86,7 @@ Every demo user's password is `hms-demo`. They exist only in the local Keycloak,
 | `dr.ali` | doctor | read records, book, admit, transfer, discharge |
 | `admin.sam` | admin | create wards, beds, practitioners. **No** patient records |
 | `auditor.ana` | auditor | read and verify the audit log only |
+| `billing.bea` | billing | view accounts and invoices, take payments. **No** clinical records |
 
 ### Try it
 
@@ -124,6 +127,12 @@ Keycloak's own admin console is at http://127.0.0.1:8080 (user `admin`, password
 | `GET` | `/admissions/{id}` | Admission with bed-movement history |
 | `POST` | `/admissions/{id}/transfer` | Move the patient to another bed |
 | `POST` | `/admissions/{id}/discharge` | Discharge with a disposition |
+| `POST` | `/admissions/{id}/cancel` | Cancel an admission entered in error (within 24 h) |
+| `GET` | `/billing/accounts?status=&patient_id=` | Billing accounts |
+| `GET` | `/billing/accounts/{id}` | Account with charge lines and payments |
+| `POST` | `/billing/accounts/{id}/payments` | Take a payment |
+| `GET` | `/billing/tariffs` | Price list |
+| `PUT` | `/billing/tariffs/{code}` | Change a price (admin) |
 | `GET` | `/audit?subject_id=` | Audit trail, for example for one patient |
 | `GET` | `/audit/verify` | Verify the hash chain |
 
@@ -139,6 +148,7 @@ src/hms/
     ├── patients/        # models · schemas · service · api · events · public · fhir
     ├── scheduling/
     ├── admissions/      # wards, beds, admit / transfer / discharge
+    ├── billing/         # saga handlers, midnight census, invoices, payments
     └── audit/
 migrations/              # Alembic migrations
 tests/                   # API, concurrency and architecture tests
@@ -156,8 +166,7 @@ broker messages.
 ## Roadmap
 
 - [x] **Phase 1a:** Patients, Scheduling, Audit, architecture docs and ADRs
-- [x] **Phase 1b (part):** Admissions & Beds; identity with Keycloak OIDC and role-based access
-- [ ] **Phase 1b (rest):** Billing saga
+- [x] **Phase 1b:** Admissions & Beds; identity with Keycloak OIDC and role-based access; billing saga
 - [x] **Phase 1c:** PostgreSQL in Docker, Alembic migrations, concurrency control
 - [ ] **Phase 1d:** Synthea synthetic data import
 - [ ] **Phase 2:** Extract modules into services with a transactional outbox and a broker
@@ -174,3 +183,4 @@ broker messages.
 - [ADR-0006: PostgreSQL, migrations and concurrency](docs/adr/0006-postgresql-migrations-and-concurrency.md)
 - [ADR-0007: Bed management state machine](docs/adr/0007-bed-management-state-machine.md)
 - [ADR-0008: Keycloak OIDC and role-based access](docs/adr/0008-keycloak-oidc-and-role-based-access.md)
+- [ADR-0009: Billing as a choreographed saga](docs/adr/0009-billing-as-a-choreographed-saga.md)

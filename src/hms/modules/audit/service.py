@@ -43,6 +43,10 @@ def compute_hash(
 def record_event(event: DomainEvent, session: Session) -> None:
     """Event-bus handler: appends the event to the hash chain in the current transaction."""
     _lock_chain(session)
+    # Idempotent consumer: a redelivered event (possible with a broker) is recorded once.
+    # Checked after taking the lock, so two copies racing each other can't both pass.
+    if session.scalars(select(AuditEntry.id).where(AuditEntry.event_id == event.event_id)).first():
+        return
     last = session.scalars(select(AuditEntry).order_by(AuditEntry.id.desc()).limit(1)).first()
     prev_hash = last.hash if last else GENESIS_HASH
     occurred_at = to_utc_naive(event.occurred_at)
