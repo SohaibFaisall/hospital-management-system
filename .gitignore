@@ -9,3 +9,4 @@ __pycache__/
 # Synthea output and jar (synthetic, regenerated on demand)
 output/
 synthea*.jar
+.superpowers/
