@@ -1,5 +1,7 @@
 from functools import lru_cache
+from typing import Self
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LOCAL_POSTGRES_URL = "postgresql+psycopg://hms:hms_local_dev@127.0.0.1:5433/hms"
@@ -33,10 +35,15 @@ class Settings(BaseSettings):
     oidc_audience: str = "hms-api"
     # Public client used by the Swagger UI "Authorize" button.
     oidc_ui_client_id: str = "hms-web"
+    # Where to fetch signing keys. Defaults to the issuer's own address; set it when the
+    # issuer is a public address the process cannot reach (e.g. inside a container).
+    oidc_jwks_url: str = ""
 
-    @property
-    def oidc_jwks_url(self) -> str:
-        return f"{self.oidc_issuer}/protocol/openid-connect/certs"
+    @model_validator(mode="after")
+    def _derive_jwks_url(self) -> Self:
+        if not self.oidc_jwks_url:
+            self.oidc_jwks_url = f"{self.oidc_issuer}/protocol/openid-connect/certs"
+        return self
 
     @property
     def oidc_authorization_url(self) -> str:

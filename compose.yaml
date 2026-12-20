@@ -1,4 +1,7 @@
 # Local development infrastructure. Start with: docker compose up -d
+# Application profiles (each adds the app tier on top of db and keycloak):
+#   docker compose --profile m-sync up -d --build     the monolith behind the gateway
+# The application tier has an equal CPU/memory budget in every profile (tests/test_compose_budget.py).
 # Credentials here are for local development only; never reuse them anywhere else.
 name: hms
 
@@ -21,6 +24,9 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1024M}
 
   keycloak:
     # Identity provider (OpenID Connect). The "hms" realm, its roles and demo users are
@@ -31,6 +37,9 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: kc_local_dev
       KC_HEALTH_ENABLED: "true"
+      # Fix the public address so tokens always carry the same issuer, whether the caller
+      # reached Keycloak as 127.0.0.1:8080 (host) or keycloak:8080 (containers).
+      KC_HOSTNAME: http://127.0.0.1:8080
       # Keep memory low enough for a laptop running Docker Desktop with ~2 GB.
       JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=40 -Xms128m -Xmx512m"
     ports:
@@ -49,6 +58,41 @@ services:
       timeout: 5s
       retries: 40
       start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1024M}
+
+  monolith:
+    build: .
+    image: hms:dev
+    profiles: [m-sync, m-async]
+    environment:
+      HMS_DATABASE_URL: postgresql+psycopg://hms:hms_local_dev@db:5432/hms_mono
+      # Tokens name the public address as issuer; the signing keys are fetched over the
+      # compose network.
+      HMS_OIDC_ISSUER: http://127.0.0.1:8080/realms/hms
+      HMS_OIDC_JWKS_URL: http://keycloak:8080/realms/hms/protocol/openid-connect/certs
+    depends_on:
+      db: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {cpus: "2.8", memory: 1984M}
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.27-alpine
+    profiles: [m-sync, m-async]
+    ports:
+      - "127.0.0.1:8100:80"
+    volumes:
+      - ./docker/gateway/m.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - monolith
+    deploy:
+      resources:
+        limits: {cpus: "0.2", memory: 64M}
     restart: unless-stopped
 
 volumes:

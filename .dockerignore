@@ -1,0 +1,15 @@
+.venv/
+.git/
+.superpowers/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.db
+.env
+output/
+synthea*.jar
+tests/
+loadtests/
+docs/
+docker/
