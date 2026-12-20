@@ -1,0 +1,41 @@
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query
+
+from hms.modules.patients.fhir import to_fhir_patient
+from hms.modules.patients.schemas import PatientCreate, PatientRead
+from hms.modules.patients.service import PatientService
+from hms.shared.context import ActorDep, BusDep, SessionDep
+
+router = APIRouter(prefix="/patients", tags=["patients"])
+
+
+def get_patient_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> PatientService:
+    return PatientService(session, bus, actor)
+
+
+ServiceDep = Annotated[PatientService, Depends(get_patient_service)]
+
+
+@router.post("", status_code=201, response_model=PatientRead)
+def register_patient(data: PatientCreate, service: ServiceDep) -> Any:
+    return service.register(data)
+
+
+@router.get("", response_model=list[PatientRead])
+def search_patients(
+    service: ServiceDep,
+    q: Annotated[str, Query(min_length=2, max_length=100, description="Name or MRN")],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> Any:
+    return service.search(q, limit)
+
+
+@router.get("/{patient_id}", response_model=PatientRead)
+def get_patient(patient_id: str, service: ServiceDep) -> Any:
+    return service.get(patient_id)
+
+
+@router.get("/{patient_id}/fhir", summary="Patient as an HL7 FHIR R4 resource")
+def get_patient_fhir(patient_id: str, service: ServiceDep) -> dict[str, Any]:
+    return to_fhir_patient(service.get(patient_id, view="fhir"))

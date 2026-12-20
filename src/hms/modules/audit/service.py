@@ -1,0 +1,120 @@
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from hms.modules.audit.models import AuditEntry
+from hms.shared.events import DomainEvent, EventBus
+from hms.shared.time import to_utc_naive
+
+GENESIS_HASH = "0" * 64
+
+# Arbitrary constant identifying the audit-chain lock ("HMSA" in ASCII).
+AUDIT_CHAIN_LOCK_KEY = 0x484D5341
+
+
+def _json_default(value: Any) -> str:
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    raise TypeError(f"Cannot serialise {type(value).__name__} for the audit log")
+
+
+def compute_hash(
+    *,
+    prev_hash: str,
+    event_id: str,
+    event_name: str,
+    actor: str,
+    subject_id: str | None,
+    occurred_at: datetime,
+    payload: str,
+) -> str:
+    canonical = json.dumps(
+        [prev_hash, event_id, event_name, actor, subject_id, occurred_at.isoformat(), payload],
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def record_event(event: DomainEvent, session: Session) -> None:
+    """Event-bus handler: appends the event to the hash chain in the current transaction."""
+    _lock_chain(session)
+    last = session.scalars(select(AuditEntry).order_by(AuditEntry.id.desc()).limit(1)).first()
+    prev_hash = last.hash if last else GENESIS_HASH
+    occurred_at = to_utc_naive(event.occurred_at)
+    payload = json.dumps(event.payload(), default=_json_default, sort_keys=True)
+
+    entry = AuditEntry(
+        event_id=event.event_id,
+        event_name=event.name,
+        actor=event.actor,
+        subject_id=event.subject_id,
+        occurred_at=occurred_at,
+        payload=payload,
+        prev_hash=prev_hash,
+        hash=compute_hash(
+            prev_hash=prev_hash,
+            event_id=event.event_id,
+            event_name=event.name,
+            actor=event.actor,
+            subject_id=event.subject_id,
+            occurred_at=occurred_at,
+            payload=payload,
+        ),
+    )
+    session.add(entry)
+    # Flush so a second event in the same request chains onto this one.
+    session.flush()
+
+
+def _lock_chain(session: Session) -> None:
+    """Serialise appends so two concurrent requests can't both chain onto the same entry.
+
+    Without this, both read the same "last hash" and the chain forks. The lock is held
+    until the transaction ends. Its throughput cost is something the load tests measure.
+    SQLite is only used for single-connection in-memory tests, where nothing runs concurrently.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": AUDIT_CHAIN_LOCK_KEY})
+
+
+@dataclass(frozen=True)
+class ChainVerification:
+    valid: bool
+    entries_checked: int
+    first_invalid_entry_id: int | None = None
+
+
+def verify_chain(session: Session) -> ChainVerification:
+    prev_hash = GENESIS_HASH
+    checked = 0
+    for entry in session.scalars(select(AuditEntry).order_by(AuditEntry.id)):
+        expected = compute_hash(
+            prev_hash=prev_hash,
+            event_id=entry.event_id,
+            event_name=entry.event_name,
+            actor=entry.actor,
+            subject_id=entry.subject_id,
+            occurred_at=entry.occurred_at,
+            payload=entry.payload,
+        )
+        if entry.prev_hash != prev_hash or entry.hash != expected:
+            return ChainVerification(False, checked, entry.id)
+        prev_hash = entry.hash
+        checked += 1
+    return ChainVerification(True, checked)
+
+
+def list_entries(session: Session, subject_id: str | None, limit: int) -> list[AuditEntry]:
+    statement = select(AuditEntry).order_by(AuditEntry.id.desc()).limit(limit)
+    if subject_id is not None:
+        statement = statement.where(AuditEntry.subject_id == subject_id)
+    return list(session.scalars(statement))
+
+
+def register(bus: EventBus) -> None:
+    bus.subscribe_all(record_event)

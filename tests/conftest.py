@@ -1,0 +1,84 @@
+"""Test setup.
+
+By default every test gets a fresh in-memory SQLite database (fast, no Docker needed).
+Set HMS_TEST_DATABASE_URL to run the same suite against PostgreSQL. The schema is then
+built by the real Alembic migrations, so the migrations are tested too:
+
+    $env:HMS_TEST_DATABASE_URL = "postgresql+psycopg://hms:hms_local_dev@127.0.0.1:5433/hms_test"
+    pytest
+"""
+
+import os
+from collections.abc import Iterator
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from hms.config import Settings
+from hms.main import create_app
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+TEST_DATABASE_URL = os.environ.get("HMS_TEST_DATABASE_URL")
+TABLES = "audit_log, appointments, practitioners, patients"
+
+
+@pytest.fixture(scope="session")
+def postgres_url() -> str | None:
+    """Migrates the PostgreSQL test database once per run, from scratch."""
+    if not TEST_DATABASE_URL:
+        return None
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
+    command.downgrade(config, "base")  # proves every downgrade works...
+    command.upgrade(config, "head")  # ...and every upgrade
+    return TEST_DATABASE_URL
+
+
+@pytest.fixture
+def client(postgres_url: str | None) -> Iterator[TestClient]:
+    """A test client on an empty database."""
+    if postgres_url:
+        app = create_app(Settings(database_url=postgres_url))
+        with app.state.db.engine.begin() as connection:
+            connection.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
+    else:
+        app = create_app(Settings(database_url="sqlite://", auto_create_schema=True))
+
+    with TestClient(app, headers={"X-Actor-Id": "dr.test"}) as test_client:
+        yield test_client
+    app.state.db.engine.dispose()
+
+
+def is_postgres(client: TestClient) -> bool:
+    return client.app.state.db.engine.dialect.name == "postgresql"
+
+
+def register_patient(client: TestClient, **overrides: Any) -> dict[str, Any]:
+    body = {
+        "given_name": "Amina",
+        "family_name": "Khan",
+        "birth_date": "1990-04-12",
+        "gender": "female",
+        "phone": "+92 300 1234567",
+    } | overrides
+    response = client.post("/patients", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def add_practitioner(client: TestClient, **overrides: Any) -> dict[str, Any]:
+    body = {"full_name": "Dr. Ali Raza", "specialty": "Cardiology"} | overrides
+    response = client.post("/practitioners", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def tomorrow_at(hour: int, minute: int = 0) -> datetime:
+    day = (datetime.now(UTC) + timedelta(days=1)).date()
+    return datetime.combine(day, time(hour, minute), tzinfo=UTC)

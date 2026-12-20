@@ -1,0 +1,139 @@
+# Hospital Management System: an architecture study
+
+A hospital information system built **twice**, as a modular monolith and as
+microservices, to measure the trade-offs between the two on a realistic domain.
+
+> **Research question:** How does a modular monolith compare with a
+> microservices decomposition of the same hospital system in latency,
+> throughput, fault isolation, resource cost and change effort?
+
+⚠️ **Synthetic data only.** This system never stores real patient data ([ADR-0004](docs/adr/0004-synthetic-data-only.md)).
+
+## What's built (Phase 1: modular monolith)
+
+| Module | Features |
+|---|---|
+| **Patients** | Registration with MRN, duplicate detection, search, **HL7 FHIR R4** export |
+| **Scheduling** | Practitioners, appointment booking, cancellation, double-booking prevention for doctors *and* patients, timezone-safe |
+| **Audit** | Every change **and every record view** is logged with the actor, in a **SHA-256 hash chain** that detects tampering |
+
+Design properties, each backed by tests:
+
+- **Module boundaries are enforced.** A test fails the build if one module imports another's internals ([ADR-0001](docs/adr/0001-modular-monolith-first.md)).
+- **No change without an audit entry.** Business writes and audit entries share one transaction ([ADR-0003](docs/adr/0003-in-process-event-bus.md)).
+- **No false success.** The transaction commits *before* the response is sent, so a failed commit can never reach the client as `201 Created`.
+- **Safe under concurrency.** Ten simultaneous bookings for one slot give exactly one winner, and the audit chain stays intact under parallel writes ([ADR-0006](docs/adr/0006-postgresql-migrations-and-concurrency.md)).
+- **Append-only audit at the database level.** A PostgreSQL trigger rejects edits, and the hash chain catches anyone who disables it.
+
+## Quick start
+
+Requires Python 3.12+ and Docker Desktop. Use a short project path such as `C:\projects\hms`
+(long Windows paths break some compiled Python packages).
+
+```powershell
+# 1. Start PostgreSQL
+docker compose up -d
+
+# 2. Install the app
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev]"
+
+# 3. Create the tables
+alembic upgrade head
+
+# 4. Run the API
+uvicorn hms.main:create_app --factory --reload
+```
+
+Open **http://127.0.0.1:8000/docs** for interactive API docs.
+
+### Tests
+
+```powershell
+pytest                     # fast: in-memory SQLite, no Docker needed
+ruff check .
+```
+
+Run the full suite, including race-condition tests and migrations, against PostgreSQL:
+
+```powershell
+$env:HMS_TEST_DATABASE_URL = "postgresql+psycopg://hms:hms_local_dev@127.0.0.1:5433/hms_test"
+pytest
+```
+
+### Database migrations
+
+```powershell
+alembic revision --autogenerate -m "describe the change"   # after changing models
+alembic upgrade head
+alembic check                                              # models and migrations in sync?
+```
+
+### Try it
+
+```powershell
+# Register a patient
+curl -X POST http://127.0.0.1:8000/patients -H "Content-Type: application/json" -H "X-Actor-Id: reception.1" -d '{"given_name":"Amina","family_name":"Khan","birth_date":"1990-04-12","gender":"female"}'
+
+# Check the audit chain is intact
+curl http://127.0.0.1:8000/audit/verify
+```
+
+## API overview
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/patients` | Register a patient |
+| `GET` | `/patients?q=` | Search by name or MRN |
+| `GET` | `/patients/{id}` | Patient record (audited view) |
+| `GET` | `/patients/{id}/fhir` | Patient as a FHIR R4 resource |
+| `POST` | `/practitioners` | Add a practitioner |
+| `POST` | `/appointments` | Book an appointment |
+| `POST` | `/appointments/{id}/cancel` | Cancel an appointment |
+| `GET` | `/appointments?practitioner_id=&day=` | A practitioner's day |
+| `GET` | `/audit?subject_id=` | Audit trail, for example for one patient |
+| `GET` | `/audit/verify` | Verify the hash chain |
+
+## Project layout
+
+```
+src/hms/
+├── main.py              # application factory
+├── config.py            # HMS_* settings
+├── db_models.py         # registers all models for Alembic
+├── shared/              # db session, event bus, errors, time, request context
+└── modules/
+    ├── patients/        # models · schemas · service · api · events · public · fhir
+    ├── scheduling/
+    └── audit/
+migrations/              # Alembic migrations
+tests/                   # API, concurrency and architecture tests
+compose.yaml             # PostgreSQL for development
+docs/
+├── architecture/overview.md   # C4 diagrams, flows, evaluation plan
+└── adr/                       # architecture decision records
+```
+
+Each module exposes only two things to the others: `public.py` (synchronous
+queries) and `events.py` (domain events). In Phase 2 these become HTTP APIs and
+broker messages.
+
+## Roadmap
+
+- [x] **Phase 1a:** Patients, Scheduling, Audit, architecture docs and ADRs
+- [ ] **Phase 1b:** Identity (Keycloak OIDC + roles), Admissions & Beds, Billing saga
+- [x] **Phase 1c:** PostgreSQL in Docker, Alembic migrations, concurrency control
+- [ ] **Phase 1d:** Synthea synthetic data import
+- [ ] **Phase 2:** Extract modules into services with a transactional outbox and a broker
+- [ ] **Phase 3:** Load tests (k6), chaos tests, observability, written report
+
+## Documentation
+
+- [Architecture overview](docs/architecture/overview.md)
+- [ADR-0001: Modular monolith first](docs/adr/0001-modular-monolith-first.md)
+- [ADR-0002: Python, FastAPI, SQLAlchemy](docs/adr/0002-python-fastapi-sqlalchemy.md)
+- [ADR-0003: In-process event bus](docs/adr/0003-in-process-event-bus.md)
+- [ADR-0004: Synthetic data only](docs/adr/0004-synthetic-data-only.md)
+- [ADR-0005: Modules own their data](docs/adr/0005-modules-own-their-data.md)
+- [ADR-0006: PostgreSQL, migrations and concurrency](docs/adr/0006-postgresql-migrations-and-concurrency.md)
