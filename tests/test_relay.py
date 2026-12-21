@@ -13,7 +13,7 @@ from pika.exceptions import NackError
 from sqlalchemy import func, select, text
 
 from hms.modules.patients.events import PatientRegistered
-from hms.shared import event_codec
+from hms.shared import event_codec, topology
 from hms.shared.db import Database
 from hms.shared.events import EventBus
 from hms.shared.outbox import OutboxMessage, OutboxWriter
@@ -45,7 +45,7 @@ class BoundQueue:
     def __init__(self, url: str) -> None:
         self.connection = pika.BlockingConnection(pika.URLParameters(url))
         self.channel = self.connection.channel()
-        self.channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
+        topology.declare(self.channel)
         self.name = f"test-{uuid.uuid4()}"
         self.channel.queue_declare(self.name, exclusive=True, auto_delete=True)
         self.channel.queue_bind(self.name, EXCHANGE, "#")
@@ -91,6 +91,75 @@ def test_relay_publishes_in_id_order_and_marks_sent(database, rabbitmq_url, queu
     with database.session_factory() as session:
         assert all(row.sent_at is not None for row in session.scalars(select(OutboxMessage)))
     assert unsent_count(database) == 0
+
+
+def broker_channel(url: str):
+    connection = pika.BlockingConnection(pika.URLParameters(url))
+    return connection, connection.channel()
+
+
+@pytest.fixture
+def clean_topology(rabbitmq_url: str):
+    """Declares the real topology and empties its queues before and after the test."""
+    connection, channel = broker_channel(rabbitmq_url)
+
+    def purge() -> None:
+        topology.declare(channel)
+        names = [topology.UNROUTED_QUEUE]
+        for definition in topology.QUEUES:
+            names += [definition.name, definition.dead_name]
+        for name in names:
+            channel.queue_purge(name)
+
+    purge()
+    yield channel
+    purge()
+    connection.close()
+
+
+def test_an_event_published_before_any_consumer_exists_waits_in_its_queue(
+    database, rabbitmq_url, clean_topology
+):
+    event_ids = write_events(database, 2)
+    relay = Relay(database, rabbitmq_url)
+    try:
+        assert relay.drain_once() == 2
+    finally:
+        relay.stop()
+
+    waiting = []
+    while (message := clean_topology.basic_get(topology.AUDIT_QUEUE.name, auto_ack=True))[0]:
+        waiting.append(message[1].message_id)
+    assert waiting == event_ids
+
+
+def test_an_event_matching_no_binding_is_kept_in_the_unrouted_queue(
+    database, rabbitmq_url, clean_topology
+):
+    relay = Relay(database, rabbitmq_url)
+    write_events(database, 1)
+    assert relay.drain_once() == 1  # connects, which declares the topology
+    clean_topology.queue_purge(topology.AUDIT_QUEUE.name)
+    event_ids = write_events(database, 1)
+    clean_topology.queue_unbind(topology.AUDIT_QUEUE.name, topology.EXCHANGE, "#")
+    try:
+        assert relay.drain_once() == 1  # confirmed by the broker...
+    finally:
+        relay.stop()
+        clean_topology.queue_bind(topology.AUDIT_QUEUE.name, topology.EXCHANGE, "#")
+
+    method, properties, _ = clean_topology.basic_get(topology.UNROUTED_QUEUE, auto_ack=True)
+    assert method is not None  # ...and kept, not dropped
+    assert properties.message_id == event_ids[0]
+
+
+def test_declaring_the_topology_twice_is_harmless(rabbitmq_url):
+    connection, channel = broker_channel(rabbitmq_url)
+    try:
+        topology.declare(channel)
+        topology.declare(channel)
+    finally:
+        connection.close()
 
 
 def test_relay_declares_both_exchanges(database, rabbitmq_url):

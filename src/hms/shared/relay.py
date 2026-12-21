@@ -20,14 +20,15 @@ from pika.exceptions import AMQPError
 from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
 
+from hms.shared import topology
 from hms.shared.db import Database
 from hms.shared.outbox import OutboxMessage
 from hms.shared.time import utcnow
 
 logger = logging.getLogger(__name__)
 
-EXCHANGE = "hms.events"
-DEAD_EXCHANGE = "hms.dead"
+EXCHANGE = topology.EXCHANGE
+DEAD_EXCHANGE = topology.DEAD_EXCHANGE
 LEADER_LOCK = "hms.relay"
 MAX_BACKOFF_SECONDS = 2.0
 _BROKER_ERRORS = (AMQPError, OSError)
@@ -156,8 +157,7 @@ class Relay:
         try:
             channel = connection.channel()
             channel.confirm_delivery()
-            channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
-            channel.exchange_declare(DEAD_EXCHANGE, exchange_type="topic", durable=True)
+            topology.declare(channel)
         except BaseException:
             _quietly(connection.close)
             raise
