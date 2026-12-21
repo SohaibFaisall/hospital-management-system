@@ -4,10 +4,15 @@ FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
-COPY pyproject.toml README.md alembic.ini ./
+# Dependencies first, in a layer that depends only on pyproject.toml, so editing the source
+# does not reinstall them. A stub package lets pip resolve and install the dependencies.
+COPY pyproject.toml README.md ./
+RUN mkdir -p src/hms && touch src/hms/__init__.py \
+    && pip install . && pip uninstall -y hms && rm -rf src
+COPY alembic.ini ./
 COPY src ./src
 COPY migrations ./migrations
-RUN pip install .
+RUN pip install --no-deps .
 
 RUN useradd --system --uid 10001 --no-create-home hms
 USER hms

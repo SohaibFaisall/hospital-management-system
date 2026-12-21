@@ -73,6 +73,9 @@ services:
       # compose network.
       HMS_OIDC_ISSUER: http://127.0.0.1:8080/realms/hms
       HMS_OIDC_JWKS_URL: http://keycloak:8080/realms/hms/protocol/openid-connect/certs
+    volumes:
+      # Synthea FHIR output for prepare_stack.py. Read-only; reuse this line in other services.
+      - ${SYNTHEA_DIR:-./output/fhir}:/synthea:ro
     depends_on:
       db: {condition: service_healthy}
       keycloak: {condition: service_healthy}

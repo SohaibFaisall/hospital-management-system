@@ -44,3 +44,9 @@ signing keys and opens connections), then runs each step for 60 s. Results go to
 | [`20261220-181532-after-fix`](results/20261220-181532-after-fix/summary.md) | 97 req/s at 200 staff, no failures; the audit chain is the ceiling |
 
 The analysis is in [ADR-0011](../docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md).
+
+## Docker stack
+
+`python loadtests/prepare_stack.py --version m-sync` recreates that version's databases, migrates and
+imports Synthea (1,000 patients, 821 practitioners). Add `--docker-stats` to `run_baseline.py` to record
+each container's CPU and memory per step (`docker stats`).

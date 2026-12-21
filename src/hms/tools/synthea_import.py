@@ -37,6 +37,7 @@ from hms.shared.events import EventBus
 SYNTHEA_IDENTIFIER_SYSTEM = "https://github.com/synthetichealth/synthea"
 IMPORT_ACTOR = "import.synthea"
 DEFAULT_SPECIALTY = "General practice"
+ONLY_CHOICES = ("patients", "practitioners")
 TRAILING_DIGITS = re.compile(r"\d+$")  # Synthea makes names unique: "Amina123"
 
 
@@ -124,15 +125,28 @@ def resources(bundle: dict[str, Any], resource_type: str) -> Iterator[dict[str, 
 
 
 class SyntheaImporter:
-    def __init__(self, database: Database, bus: EventBus, include_deceased: bool = False):
+    def __init__(
+        self,
+        database: Database,
+        bus: EventBus,
+        include_deceased: bool = False,
+        only: str | None = None,
+    ):
+        if only not in (None, *ONLY_CHOICES):
+            raise ValueError(f"only must be one of {ONLY_CHOICES}, got {only!r}")
         self.database = database
         self.bus = bus
         self.include_deceased = include_deceased
+        self.only = only  # None imports both kinds; microservices load each into its own database
 
     def run(self, source: Path, limit: int | None = None) -> ImportReport:
         report = ImportReport()
         started = time.perf_counter()
         files = sorted(source.glob("*.json")) if source.is_dir() else [source]
+        if self.only == "practitioners":
+            # Synthea keeps practitioners in their own files; don't parse every patient's history.
+            practitioner_files = [f for f in files if f.name.startswith("practitioner")]
+            files = practitioner_files or files
 
         # Practitioners first, so later tools can book appointments with them.
         for path in sorted(files, key=lambda p: not p.name.startswith("practitioner")):
@@ -149,8 +163,10 @@ class SyntheaImporter:
                 report.parse_seconds += time.perf_counter() - parse_started
             # One transaction per file: a Synthea file holds one patient's whole record.
             with self.database.session_factory.begin() as session:
-                self._import_practitioners(session, bundle, report)
-                self._import_patients(session, bundle, report, path.name)
+                if self.only != "patients":
+                    self._import_practitioners(session, bundle, report)
+                if self.only != "practitioners":
+                    self._import_patients(session, bundle, report, path.name)
 
         report.seconds = time.perf_counter() - started
         return report
@@ -207,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("source", type=Path, help="Synthea output/fhir folder, or one bundle")
     parser.add_argument("--limit", type=int, help="stop after importing this many patients")
     parser.add_argument("--include-deceased", action="store_true")
+    parser.add_argument(
+        "--only", choices=ONLY_CHOICES, help="import just this kind of record (default: both)"
+    )
     args = parser.parse_args(argv)
 
     if not args.source.exists():
@@ -214,7 +233,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     settings = Settings()
     importer = SyntheaImporter(
-        Database(settings.database_url), create_event_bus(settings), args.include_deceased
+        Database(settings.database_url),
+        create_event_bus(settings),
+        args.include_deceased,
+        args.only,
     )
     print(importer.run(args.source, args.limit).summary())
     return 0

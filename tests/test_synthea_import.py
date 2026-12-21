@@ -143,3 +143,22 @@ def test_limit_stops_after_enough_patients(client, tmp_path):
     report = SyntheaImporter(client.app.state.db, client.app.state.bus).run(tmp_path, limit=2)
 
     assert report.patients_imported == 2
+
+
+def test_only_practitioners_skips_patients(client, tmp_path):
+    write_bundle(tmp_path, "Amina_Khan.json", synthea_patient(), practitioner())
+
+    report = run_import(client, tmp_path, only="practitioners")
+
+    assert report.patients_imported == 0
+    assert report.practitioners_imported > 0
+    assert patients_named(client, "khan") == []
+
+
+def test_only_patients_skips_practitioners(client, tmp_path):
+    write_bundle(tmp_path, "Amina_Khan.json", synthea_patient(), practitioner())
+
+    report = run_import(client, tmp_path, only="patients")
+
+    assert report.patients_imported == 1
+    assert report.practitioners_imported == 0

@@ -11,7 +11,9 @@ Phase 2. The API, PostgreSQL and Keycloak must already be running.
 import argparse
 import csv
 import json
+import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -24,6 +26,16 @@ import psutil
 
 ROOT = Path(__file__).resolve().parent
 LOCUSTFILE = ROOT / "locustfile.py"
+DOCKER_DESKTOP_BIN = Path("C:/Program Files/Docker/Docker/resources/bin")
+MEMORY_UNITS_MB = {
+    "B": 1 / 2**20,
+    "KIB": 1 / 1024,
+    "MIB": 1.0,
+    "GIB": 1024.0,
+    "KB": 1000 / 2**20,
+    "MB": 1e6 / 2**20,
+    "GB": 1e9 / 2**20,
+}
 
 
 def sample_cpu(stop: threading.Event, samples: list[float]) -> None:
@@ -32,11 +44,67 @@ def sample_cpu(stop: threading.Event, samples: list[float]) -> None:
         samples.append(psutil.cpu_percent(interval=None))
 
 
-def run_step(host: str, users: int, seconds: int, prefix: Path) -> dict:
+def parse_docker_stats(line: str) -> tuple[str, float, float]:
+    """One line of `docker stats --no-stream --format json` -> (container, CPU %, memory MB)."""
+    row = json.loads(line)
+    used = row["MemUsage"].split("/")[0].strip()
+    number = used.rstrip("BKMGiXx") or "0"
+    unit = used[len(number) :].upper()
+    return row["Name"], float(row["CPUPerc"].rstrip("%")), float(number) * MEMORY_UNITS_MB[unit]
+
+
+def summarise_containers(
+    samples: list[tuple[str, float, float]],
+) -> dict[str, dict[str, float]]:
+    by_container: dict[str, list[tuple[float, float]]] = {}
+    for name, cpu, mem_mb in samples:
+        by_container.setdefault(name, []).append((cpu, mem_mb))
+    return {
+        name: {
+            "cpu_mean": round(statistics.fmean(cpu for cpu, _ in rows), 1),
+            "cpu_max": max(cpu for cpu, _ in rows),
+            "mem_max_mb": max(mem for _, mem in rows),
+        }
+        for name, rows in by_container.items()
+    }
+
+
+def docker_executable() -> str:
+    found = shutil.which("docker")
+    if found:
+        return found
+    fallback = DOCKER_DESKTOP_BIN / "docker.exe"
+    return str(fallback) if fallback.exists() else "docker"
+
+
+def sample_containers(stop: threading.Event, samples: list[tuple[str, float, float]]) -> None:
+    """`docker stats --no-stream` already takes about a second, so loop without extra sleep."""
+    docker = docker_executable()
+    while not stop.is_set():
+        result = subprocess.run(
+            [docker, "stats", "--no-stream", "--format", "json"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "PATH": f"{DOCKER_DESKTOP_BIN}{os.pathsep}{os.environ['PATH']}"},
+        )
+        for line in result.stdout.splitlines():
+            if line.strip():
+                samples.append(parse_docker_stats(line))
+        stop.wait(0.2)
+
+
+def run_step(host: str, users: int, seconds: int, prefix: Path, docker_stats: bool = False) -> dict:
     samples: list[float] = []
+    container_samples: list[tuple[str, float, float]] = []
     stop = threading.Event()
-    sampler = threading.Thread(target=sample_cpu, args=(stop, samples), daemon=True)
-    sampler.start()
+    samplers = [threading.Thread(target=sample_cpu, args=(stop, samples), daemon=True)]
+    if docker_stats:
+        samplers.append(
+            threading.Thread(target=sample_containers, args=(stop, container_samples), daemon=True)
+        )
+    for sampler in samplers:
+        sampler.start()
     subprocess.run(
         [
             sys.executable,
@@ -62,8 +130,12 @@ def run_step(host: str, users: int, seconds: int, prefix: Path) -> dict:
         check=False,
     )
     stop.set()
-    sampler.join()
-    return read_step(prefix, users, samples)
+    for sampler in samplers:
+        sampler.join()
+    step = read_step(prefix, users, samples)
+    if docker_stats:
+        step["containers"] = summarise_containers(container_samples)
+    return step
 
 
 def ms(value: str) -> float:
@@ -130,6 +202,20 @@ def write_summary(out: Path, meta: dict, steps: list[dict]) -> None:
             f"{fmt(s['p50_ms'])} | {fmt(s['p95_ms'])} | {fmt(s['p99_ms'])} | "
             f"{fmt(s['cpu_mean_pct'], '%')} / {fmt(s['cpu_max_pct'], '%')} |"
         )
+    if any("containers" in s for s in steps):
+        lines += [
+            "",
+            "## Containers (docker stats, CPU as % of one core)",
+            "",
+            "| Staff | Container | CPU mean | CPU max | Memory max MB |",
+            "|---:|---|---:|---:|---:|",
+        ]
+        for s in steps:
+            for name, c in sorted(s.get("containers", {}).items()):
+                lines.append(
+                    f"| {s['users']} | `{name}` | {c['cpu_mean']:.0f}% | {c['cpu_max']:.0f}% | "
+                    f"{c['mem_max_mb']:.0f} |"
+                )
     top = max(steps, key=lambda s: s["requests"] > 0 and s["users"])  # largest step with data
     lines += [
         "",
@@ -157,6 +243,11 @@ def main() -> int:
         default=20,
         help="unmeasured run first: every worker fetches signing keys and opens DB connections",
     )
+    parser.add_argument(
+        "--docker-stats",
+        action="store_true",
+        help="also sample every running container's CPU and memory (docker stats) per step",
+    )
     parser.add_argument("--label", required=True, help="what was tested, e.g. server config")
     args = parser.parse_args()
 
@@ -173,6 +264,7 @@ def main() -> int:
         "cores": psutil.cpu_count(),
         "ram_gb": round(psutil.virtual_memory().total / 2**30, 1),
         "os": f"{platform.system()} {platform.release()}",
+        "docker_stats": args.docker_stats,
     }
     if args.warmup_seconds:
         print(f"--- warm-up, {args.warmup_seconds} s (not measured)", flush=True)
@@ -180,7 +272,11 @@ def main() -> int:
     steps = []
     for users in (int(n) for n in args.steps.split(",")):
         print(f"--- {users} staff for {args.step_seconds} s", flush=True)
-        steps.append(run_step(args.host, users, args.step_seconds, out / f"step_{users:03d}"))
+        steps.append(
+            run_step(
+                args.host, users, args.step_seconds, out / f"step_{users:03d}", args.docker_stats
+            )
+        )
         s = steps[-1]
         print(
             f"    {s['rps']:.1f} req/s, p95 {s['p95_ms']:.0f} ms, "
