@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     db_pool_timeout_seconds: float = 30.0
     threadpool_size: int = 40  # threads that run synchronous endpoints
     audit_lock_timeout_ms: int = 5000  # give up waiting for the audit chain: 503, not a hang
+
+    # How the audit entry is written. "sync": in the request's own transaction, under the
+    # chain lock (M-sync). "async": the event goes to the outbox in that transaction and a
+    # relay, RabbitMQ and `python -m hms.worker audit` chain it later (M-async).
+    audit_mode: Literal["sync", "async"] = "sync"
 
     # Message broker and the outbox relay that publishes to it (Phase 2).
     rabbitmq_url: str = "amqp://hms:hms_local_dev@127.0.0.1:5672/"

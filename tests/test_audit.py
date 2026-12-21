@@ -10,7 +10,9 @@ from tests.conftest import (
     DEFAULT_HEADERS,
     add_practitioner,
     auth_headers,
+    drain_outbox_into_audit,
     is_postgres,
+    only_in_sync_audit_mode,
     register_patient,
     tomorrow_at,
 )
@@ -21,6 +23,7 @@ def test_registration_and_views_are_audited_with_actor(client):
     client.get(f"/patients/{patient['id']}")
     client.get(f"/patients/{patient['id']}/fhir", headers=auth_headers("nurse.joy", "nurse"))
 
+    drain_outbox_into_audit(client.app)
     entries = client.get("/audit", params={"subject_id": patient["id"]}).json()
 
     # Newest first.
@@ -45,6 +48,7 @@ def test_appointment_events_land_in_the_patient_trail(client):
     ).json()
     client.post(f"/appointments/{appointment['id']}/cancel", json={"reason": "Clinic closed"})
 
+    drain_outbox_into_audit(client.app)
     names = [
         e["event_name"] for e in client.get("/audit", params={"subject_id": patient["id"]}).json()
     ]
@@ -56,6 +60,7 @@ def test_chain_verifies_when_untouched(client):
     patient = register_patient(client)
     client.get(f"/patients/{patient['id']}")
 
+    drain_outbox_into_audit(client.app)
     result = client.get("/audit/verify").json()
 
     assert result == {"valid": True, "entries_checked": 2, "first_invalid_entry_id": None}
@@ -65,6 +70,7 @@ def test_tampering_is_detected(client):
     patient = register_patient(client)
     client.get(f"/patients/{patient['id']}")
     client.get(f"/patients/{patient['id']}")
+    drain_outbox_into_audit(client.app)  # there must be entries to tamper with
 
     rewrite_actor = update(AuditEntry).where(AuditEntry.id == 2).values(actor="someone.else")
     with client.app.state.db.session_factory() as session:
@@ -100,6 +106,7 @@ def test_failed_request_leaves_no_audit_entry(client):
         },
     )
 
+    drain_outbox_into_audit(client.app)
     assert client.get("/audit").json() == []
 
 
@@ -156,10 +163,12 @@ def test_commit_failure_is_reported_to_the_client(client):
     assert client.get("/patients", params={"q": "omar"}).json() == []
 
 
+@only_in_sync_audit_mode
 def test_redelivered_event_is_recorded_once(client):
     event = DomainEvent(actor="broker.test")
     for _ in range(2):
         with client.app.state.db.session_factory.begin() as session:
             client.app.state.bus.publish(event, session)
 
+    drain_outbox_into_audit(client.app)
     assert client.get("/audit/verify").json()["entries_checked"] == 1

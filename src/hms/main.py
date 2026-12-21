@@ -19,12 +19,18 @@ from hms.shared.auth import JwksTokenVerifier, TokenVerifier
 from hms.shared.db import Database
 from hms.shared.errors import register_error_handlers
 from hms.shared.events import EventBus
+from hms.shared.outbox import OutboxWriter
+from hms.shared.relay import Relay
 
 
 def create_event_bus(settings: Settings) -> EventBus:
     """The in-process bus with every subscriber wired: shared by the API and batch tools."""
     bus = EventBus()
-    audit.register(bus, settings.audit_lock_timeout_ms)
+    if settings.audit_mode == "async":
+        # The audit entry is written later by the worker; billing stays synchronous.
+        bus.subscribe_all(OutboxWriter("monolith"))
+    else:
+        audit.register(bus, settings.audit_lock_timeout_ms)
     billing.BillingSaga(
         bus, settings.billing_currency, ZoneInfo(settings.hospital_timezone)
     ).register()
@@ -32,9 +38,16 @@ def create_event_bus(settings: Settings) -> EventBus:
 
 
 def create_app(
-    settings: Settings | None = None, token_verifier: TokenVerifier | None = None
+    settings: Settings | None = None,
+    token_verifier: TokenVerifier | None = None,
+    *,
+    run_relay: bool = True,
 ) -> FastAPI:
-    """`token_verifier` lets tests sign their own tokens instead of running Keycloak."""
+    """`token_verifier` lets tests sign their own tokens instead of running Keycloak.
+
+    In async audit mode every process runs an outbox relay (`run_relay`); tests turn it off
+    and drain the outbox themselves. The relays' leader lock keeps one publisher per database.
+    """
     settings = settings or get_settings()
 
     database = Database(
@@ -50,11 +63,22 @@ def create_app(
             billing.seed_default_tariffs(session)
 
     bus = create_event_bus(settings)
+    relay = (
+        Relay(database, settings.rabbitmq_url, poll_interval_ms=settings.outbox_poll_interval_ms)
+        if run_relay and settings.audit_mode == "async"
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         to_thread.current_default_thread_limiter().total_tokens = settings.threadpool_size
-        yield
+        if relay is not None:
+            relay.start()
+        try:
+            yield
+        finally:
+            if relay is not None:
+                await to_thread.run_sync(relay.stop)  # may wait for a publish in flight
 
     app = FastAPI(
         lifespan=lifespan,
@@ -73,6 +97,7 @@ def create_app(
     app.state.settings = settings
     app.state.db = database
     app.state.bus = bus
+    app.state.relay = relay
     app.state.token_verifier = token_verifier or JwksTokenVerifier.from_settings(settings)
 
     register_error_handlers(app)

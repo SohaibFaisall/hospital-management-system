@@ -9,7 +9,12 @@ Guarantees (at-least-once, ordered per database):
   dedicated connection for as long as it leads. The others do nothing until it is released
   (`stop()`, or the connection or process dying).
 - Broker or database trouble is logged and retried with back-off capped at 2 s; it never
-  escapes the background thread.
+  escapes the background thread. Any round that finishes without trouble, even one with
+  nothing to send, ends the back-off.
+- Nothing can hang a process for ever: the broker connection gives up on a publish blocked by
+  a memory or disk alarm after `BLOCKED_CONNECTION_TIMEOUT_SECONDS`, and `stop()` waits at
+  most `stop_timeout` seconds for the loop (twice, at worst) before it gives up. A loop that
+  could not be joined stays registered, so `start()` cannot launch a second one next to it.
 """
 
 import logging
@@ -31,6 +36,7 @@ EXCHANGE = topology.EXCHANGE
 DEAD_EXCHANGE = topology.DEAD_EXCHANGE
 LEADER_LOCK = "hms.relay"
 MAX_BACKOFF_SECONDS = 2.0
+BLOCKED_CONNECTION_TIMEOUT_SECONDS = 10
 _BROKER_ERRORS = (AMQPError, OSError)
 
 
@@ -42,11 +48,13 @@ class Relay:
         *,
         poll_interval_ms: int = 50,
         batch: int = 100,
+        stop_timeout: float = 10.0,
     ) -> None:
         self.database = database
         self.rabbitmq_url = rabbitmq_url
         self.poll_interval = poll_interval_ms / 1000
         self.batch = batch
+        self.stop_timeout = stop_timeout
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._drain_lock = threading.Lock()  # drain_once, the loop and stop() never overlap
@@ -66,12 +74,22 @@ class Relay:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=10)
-            self._thread = None
-        with self._drain_lock:
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=self.stop_timeout)
+            if thread.is_alive():
+                # Keep it registered: forgetting it would let start() run a second loop.
+                logger.error("Outbox relay loop did not stop within %s s", self.stop_timeout)
+            else:
+                self._thread = None
+        if not self._drain_lock.acquire(timeout=self.stop_timeout):
+            logger.error("Outbox relay is busy; leaving its broker connection and lock to expire")
+            return
+        try:
             self._disconnect_broker()
             self._release_leadership()
+        finally:
+            self._drain_lock.release()
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -96,6 +114,7 @@ class Relay:
         """Publish up to `batch` unsent rows. Returns how many were sent and confirmed."""
         with self._drain_lock:
             if not self._is_leader():
+                self._failures = 0
                 return 0
             with self.database.session_factory() as session, session.begin():
                 rows = session.scalars(
@@ -106,6 +125,7 @@ class Relay:
                     .with_for_update(skip_locked=True)
                 ).all()
                 if not rows:
+                    self._failures = 0
                     return 0
                 try:
                     channel = self._open_channel()
@@ -153,6 +173,8 @@ class Relay:
         parameters = pika.URLParameters(self.rabbitmq_url)
         parameters.socket_timeout = 2
         parameters.connection_attempts = 1
+        # Without this a broker memory or disk alarm blocks basic_publish for ever.
+        parameters.blocked_connection_timeout = BLOCKED_CONNECTION_TIMEOUT_SECONDS
         connection = pika.BlockingConnection(parameters)
         try:
             channel = connection.channel()

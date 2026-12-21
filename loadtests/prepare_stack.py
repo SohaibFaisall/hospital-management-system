@@ -41,6 +41,7 @@ class Version:
     load: Callable[[], str]  # returns the importer's report
     restart: tuple[str, ...]  # services whose pooled connections died with the dropped databases
     gateway_health: str  # URL that answers 200 once the stack serves requests
+    settle: Callable[[], None] | None = None  # waits for background work the import started
 
 
 def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -74,12 +75,18 @@ def exec_in(service: str, *command: str) -> str:
     return compose("exec", "-T", service, *command).stdout
 
 
-def migrate_monolith() -> None:
-    exec_in("monolith", "alembic", "upgrade", "head")
+def migrate_in(service: str) -> Callable[[], None]:
+    def migrate() -> None:
+        exec_in(service, "alembic", "upgrade", "head")
+
+    return migrate
 
 
-def load_monolith() -> str:
-    return exec_in("monolith", "python", "-m", "hms.tools.synthea_import", SYNTHEA_MOUNT)
+def load_in(service: str) -> Callable[[], str]:
+    def load() -> str:
+        return exec_in(service, "python", "-m", "hms.tools.synthea_import", SYNTHEA_MOUNT)
+
+    return load
 
 
 def wait_healthy(url: str, seconds: int = 60) -> None:
@@ -93,6 +100,21 @@ def wait_healthy(url: str, seconds: int = 60) -> None:
     raise SystemExit(f"{url} did not become healthy within {seconds} s")
 
 
+def wait_for_audit_to_catch_up(database: str, seconds: int = 1800) -> None:
+    """M-async: the import wrote its events to the outbox; wait until the worker has chained
+    them all, so a load test starts with no audit backlog."""
+    query = "SELECT (SELECT count(*) FROM outbox), (SELECT count(*) FROM audit_log)"
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        out = compose("exec", "-T", "db", "psql", "-U", "hms", "-d", database, "-At", "-c", query)
+        queued, recorded = (int(n) for n in out.stdout.strip().split("|"))
+        print(f"    audit backlog: {queued - recorded} of {queued} events", flush=True)
+        if recorded >= queued:
+            return
+        time.sleep(5)
+    raise SystemExit(f"The audit worker did not catch up within {seconds} s")
+
+
 def not_yet(version: str) -> Callable[[], NoReturn]:
     def step() -> NoReturn:
         raise SystemExit(f"Version {version} is not wired up yet (Tasks 6 and 9-10 add it)")
@@ -104,10 +126,18 @@ GATEWAY_HEALTH = "http://127.0.0.1:8100/health"
 MONO = (Database("hms_mono", "hms"),)
 VERSIONS: dict[str, Version] = {
     "m-sync": Version(
-        "m-sync", MONO, migrate_monolith, load_monolith, ("monolith",), GATEWAY_HEALTH
+        "m-sync", MONO, migrate_in("monolith"), load_in("monolith"), ("monolith",), GATEWAY_HEALTH
     ),
+    # The importer's audit events go through the outbox here, so the worker has a backlog to
+    # clear after the import. Both services hold pooled connections to the recreated database.
     "m-async": Version(
-        "m-async", MONO, migrate_monolith, load_monolith, ("monolith",), GATEWAY_HEALTH
+        "m-async",
+        MONO,
+        migrate_in("monolith-async"),
+        load_in("monolith-async"),
+        ("monolith-async", "audit-worker"),
+        GATEWAY_HEALTH,
+        lambda: wait_for_audit_to_catch_up("hms_mono"),
     ),
     "ms": Version(
         "ms",
@@ -139,6 +169,9 @@ def main() -> int:
     if version.restart:
         compose("restart", *version.restart)
     wait_healthy(version.gateway_health)
+    if version.settle:
+        print("--- waiting for the background audit to catch up", flush=True)
+        version.settle()
     print("Ready.")
     return 0
 

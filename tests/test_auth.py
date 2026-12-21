@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from hms.shared.auth import JwksTokenVerifier
 from hms.shared.errors import ServiceUnavailableError
-from tests.conftest import auth_headers, make_token, register_patient
+from tests.conftest import auth_headers, drain_outbox_into_audit, make_token, register_patient
 
 PUBLIC_PATHS = {"/health"}
 EXAMPLE_IDS = {
@@ -137,6 +137,7 @@ def test_audit_actor_comes_from_the_token_and_cannot_be_spoofed(client):
     )
     assert response.status_code == 201
 
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": response.json()["id"]}).json()
 
     assert [e["actor"] for e in trail] == ["reception.rita"]
@@ -219,5 +220,6 @@ def test_denied_access_reveals_nothing_and_leaves_no_trace(client):
     assert response.status_code == 403
     assert "Khan" not in response.text
     # The forbidden view was never recorded as a view.
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": patient["id"]}).json()
     assert [e["event_name"] for e in trail] == ["PatientRegistered"]

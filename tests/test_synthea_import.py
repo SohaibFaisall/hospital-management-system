@@ -7,6 +7,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from hms.tools.synthea_import import SYNTHEA_IDENTIFIER_SYSTEM, SyntheaImporter
+from tests.conftest import drain_outbox_into_audit
 
 
 def synthea_patient(
@@ -128,6 +129,7 @@ def test_imported_patients_are_audited_as_the_importer(client, tmp_path):
     run_import(client, tmp_path)
     (patient,) = patients_named(client, "khan")
 
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": patient["id"]}).json()
 
     assert [(e["event_name"], e["actor"]) for e in trail] == [

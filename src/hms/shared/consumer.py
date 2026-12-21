@@ -44,8 +44,9 @@ RETRY_PAUSE_SECONDS = 0.2
 MAX_BACKOFF_SECONDS = 2.0
 _POLL_SECONDS = 0.5  # how often an idle consume loop looks at the stop flag
 _BROKER_ERRORS = (AMQPError, OSError)
-_UNDECODABLE = (event_codec.UnknownEventError, KeyError, TypeError, ValueError)
-# json.JSONDecodeError and UnicodeDecodeError are ValueErrors
+_UNDECODABLE = (event_codec.UnknownEventError, KeyError, TypeError, ValueError, RecursionError)
+# json.JSONDecodeError and UnicodeDecodeError are ValueErrors; RecursionError is what a body
+# nested thousands of levels deep makes the JSON parser raise
 
 
 class StorageUnavailable(Exception):
@@ -83,6 +84,7 @@ class Consumer:
         self.attempts = attempts
         self.retry_pause = retry_pause
         self._stop = threading.Event()
+        self._failures = 0  # consecutive failed rounds: sets the back-off
 
     # -- one message -----------------------------------------------------------------
 
@@ -132,28 +134,33 @@ class Consumer:
 
     def run_forever(self) -> None:
         """Consume until `stop()`. Broker trouble is logged and retried with back-off."""
-        failures = 0
+        self._failures = 0
         while not self._stop.is_set():
             try:
                 self._consume()
-                failures = 0
+                self._failures = 0
             except StorageUnavailable as error:
-                failures += 1
                 logger.error(
                     "Queue %s: database outage, message left for redelivery (%s)",
                     self.queue.name,
                     error,
                 )
-                self._stop.wait(min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (failures - 1)))
+                self._back_off()
             except _BROKER_ERRORS as error:
-                failures += 1
                 logger.warning(
                     "Queue %s: lost the broker (%s: %s)",
                     self.queue.name,
                     type(error).__name__,
                     error,
                 )
-                self._stop.wait(min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (failures - 1)))
+                self._back_off()
+            except Exception:  # the loop must outlive anything unforeseen
+                logger.exception("Queue %s: unexpected error in the consumer loop", self.queue.name)
+                self._back_off()
+
+    def _back_off(self) -> None:
+        self._failures += 1
+        self._stop.wait(min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (self._failures - 1)))
 
     def stop(self) -> None:
         self._stop.set()
@@ -173,11 +180,13 @@ class Consumer:
                 if self._stop.is_set():
                     break  # an unacknowledged delivery is requeued when the channel closes
                 if method is None:
+                    self._failures = 0  # connected and nothing failed: the trouble is over
                     continue  # idle: the timeout lets us look at the stop flag
                 if self.process(body):
                     self._ack(channel, method.delivery_tag)
                 else:
                     self._reject(channel, method.delivery_tag)
+                self._failures = 0  # the message was settled, so database and broker work
         finally:
             _quietly(connection.close)
 

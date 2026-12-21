@@ -11,6 +11,14 @@ exchange) instead of being dropped after the broker's confirm.
 A message a consumer rejects is dead-lettered to `hms.dead` with the queue's own name as
 routing key, and `<queue>.dead` is bound to exactly that key. (Binding it to the queue's
 event keys would send every queue's rejects to `audit.all.dead`, which is bound to `#`.)
+
+One-time step on a broker that holds an older topology: RabbitMQ refuses to re-declare an
+exchange or queue whose arguments differ (PRECONDITION_FAILED, 406), for example `hms.events`
+declared before it had its alternate exchange, or `audit.all` before it dead-lettered. Delete
+only the conflicting exchange or queue and the next start declares it again, e.g.
+`docker compose exec rabbitmq rabbitmqctl delete_queue audit.all` (an exchange:
+`rabbitmqadmin delete exchange name=hms.events`). Do this on a local broker that holds test
+data only: deleting a queue discards the messages in it.
 """
 
 from dataclasses import dataclass

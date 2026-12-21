@@ -17,6 +17,7 @@ from tests.conftest import (
     TEST_DATABASE_URL,
     add_practitioner,
     auth_headers,
+    drain_outbox_into_audit,
     register_patient,
     tomorrow_at,
 )
@@ -81,6 +82,7 @@ def test_audit_chain_stays_intact_under_concurrent_writes(client):
     )
 
     assert statuses == [201] * PARALLEL_REQUESTS
+    drain_outbox_into_audit(client.app)
     assert client.get("/audit/verify").json() == {
         "valid": True,
         "entries_checked": PARALLEL_REQUESTS,

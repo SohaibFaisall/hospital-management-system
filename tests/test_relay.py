@@ -3,13 +3,14 @@
 Tests that need a broker use the `rabbitmq_url` fixture (HMS_TEST_RABBITMQ_URL).
 """
 
+import threading
 import time
 import uuid
 from collections.abc import Iterator
 
 import pika
 import pytest
-from pika.exceptions import NackError
+from pika.exceptions import AMQPConnectionError, NackError
 from sqlalchemy import func, select, text
 
 from hms.modules.patients.events import PatientRegistered
@@ -300,3 +301,64 @@ def test_connection_errors_are_not_raised_from_the_loop(database):
 def test_the_database_fixture_is_clean(database):
     with database.engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM outbox")).scalar() == 0
+
+
+# --- Process-level robustness (no broker needed) --------------------------------
+
+
+def test_stop_does_not_wait_forever_for_a_publish_that_never_returns(database):
+    relay = Relay(database, CLOSED_PORT_URL, stop_timeout=0.3)
+    assert relay._drain_lock.acquire(blocking=False)  # a publish stuck on a blocked broker
+    try:
+        started = time.monotonic()
+        relay.stop()
+        assert time.monotonic() - started < 3
+    finally:
+        relay._drain_lock.release()
+
+
+def test_a_stop_that_timed_out_keeps_its_thread_so_start_cannot_double_the_loop(
+    database, monkeypatch
+):
+    release = threading.Event()
+    relay = Relay(database, CLOSED_PORT_URL, stop_timeout=0.2)
+    monkeypatch.setattr(relay, "drain_once", lambda: release.wait(10) and 0)
+    relay.start()
+    time.sleep(0.1)
+    try:
+        relay.stop()  # the loop is stuck inside drain_once and cannot be joined
+        stuck = relay._thread
+        assert stuck is not None and stuck.is_alive()
+
+        relay.start()
+
+        assert relay._thread is stuck  # no second loop
+        assert sum(t.name == "outbox-relay" and t.is_alive() for t in threading.enumerate()) == 1
+    finally:
+        release.set()
+        stuck.join(timeout=5)
+
+
+def test_the_connection_gives_up_on_a_broker_that_blocks_publishers(database, monkeypatch):
+    seen = []
+
+    def refuse(parameters):
+        seen.append(parameters)
+        raise AMQPConnectionError("stop here")
+
+    monkeypatch.setattr(pika, "BlockingConnection", refuse)
+    relay = Relay(database, CLOSED_PORT_URL)
+
+    with pytest.raises(AMQPConnectionError):
+        relay._open_channel()
+
+    assert seen[0].blocked_connection_timeout  # a memory or disk alarm cannot hang a publish
+
+
+def test_an_empty_round_resets_the_failure_count(database):
+    relay = Relay(database, CLOSED_PORT_URL)
+    relay._failures = 4  # e.g. a keep-alive failed while idle
+
+    assert relay.drain_once() == 0  # nothing to send, nothing went wrong
+
+    assert relay._failures == 0

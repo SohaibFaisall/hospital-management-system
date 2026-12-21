@@ -20,16 +20,30 @@ from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from hms.config import Settings
 from hms.main import create_app
+from hms.modules.audit import service as audit
 from hms.modules.billing.service import seed_default_tariffs
+from hms.shared import event_codec
 from hms.shared.auth import Role, decode
 from hms.shared.db import Database
+from hms.shared.outbox import OutboxMessage
+from hms.shared.time import utcnow
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_DATABASE_URL = os.environ.get("HMS_TEST_DATABASE_URL")
+# HMS_TEST_AUDIT_MODE=async runs the whole suite with the audit written through the outbox.
+# There is no relay or worker in-process, so tests call `drain_outbox_into_audit` before they
+# look at the audit log.
+TEST_AUDIT_MODE = os.environ.get("HMS_TEST_AUDIT_MODE", "sync")
+# Publishing the same event twice is a broker redelivery to a synchronous subscriber. In async
+# mode the outbox refuses a duplicate event_id; redelivery to the audit consumer is covered
+# by test_audit_async.py and test_consumer.py.
+only_in_sync_audit_mode = pytest.mark.skipif(
+    TEST_AUDIT_MODE == "async", reason="a duplicate event cannot enter the outbox"
+)
 # --- Identity: tests act as their own identity provider -------------------------
 
 TEST_ISSUER = "https://keycloak.test/realms/hms"
@@ -103,16 +117,54 @@ def reset_database(app: Any) -> None:
         seed_default_tariffs(session)
 
 
-@pytest.fixture
-def client(postgres_url: str | None) -> Iterator[TestClient]:
-    """A test client on an empty database."""
+def build_app(postgres_url: str | None, **overrides: Any) -> Any:
+    """An app on an empty database. No relay: in-process tests drain the outbox themselves."""
     if postgres_url:
-        app = create_app(Settings(database_url=postgres_url), LocalKeyVerifier())
+        settings = Settings(database_url=postgres_url, **overrides)
+        app = create_app(settings, LocalKeyVerifier(), run_relay=False)
         reset_database(app)
     else:
-        settings = Settings(database_url="sqlite://", auto_create_schema=True)
-        app = create_app(settings, LocalKeyVerifier())
+        settings = Settings(database_url="sqlite://", auto_create_schema=True, **overrides)
+        app = create_app(settings, LocalKeyVerifier(), run_relay=False)
+    return app
 
+
+def drain_outbox_into_audit(app: Any) -> int:
+    """Do what the relay and the audit worker do, in-process: record every unsent outbox
+    row in the audit log and mark it sent. Returns how many it recorded. Does nothing in
+    sync mode, where the audit entry is written in the request itself."""
+    settings: Settings = app.state.settings
+    if settings.audit_mode != "async":
+        return 0
+    recorded = 0
+    with app.state.db.session_factory.begin() as session:
+        rows = session.scalars(
+            select(OutboxMessage).where(OutboxMessage.sent_at.is_(None)).order_by(OutboxMessage.id)
+        ).all()
+        for row in rows:
+            audit.record_event(
+                event_codec.decode(row.body),
+                session,
+                lock_timeout_ms=settings.audit_lock_timeout_ms,
+            )
+            row.sent_at = utcnow()
+            recorded += 1
+    return recorded
+
+
+@pytest.fixture
+def client(postgres_url: str | None) -> Iterator[TestClient]:
+    """A test client on an empty database, in the suite's audit mode (HMS_TEST_AUDIT_MODE)."""
+    app = build_app(postgres_url, audit_mode=TEST_AUDIT_MODE)
+    with TestClient(app, headers=DEFAULT_HEADERS) as test_client:
+        yield test_client
+    app.state.db.engine.dispose()
+
+
+@pytest.fixture
+def async_client(postgres_url: str | None) -> Iterator[TestClient]:
+    """Always in async audit mode, whatever the suite's mode."""
+    app = build_app(postgres_url, audit_mode="async")
     with TestClient(app, headers=DEFAULT_HEADERS) as test_client:
         yield test_client
     app.state.db.engine.dispose()

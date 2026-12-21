@@ -2,7 +2,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import add_practitioner, register_patient
+from tests.conftest import add_practitioner, drain_outbox_into_audit, register_patient
 
 
 def create_ward(client: TestClient, code: str = "W1", beds: int = 2, **overrides: Any) -> dict:
@@ -243,6 +243,7 @@ def test_inpatient_journey_lands_in_the_patient_audit_trail(client):
     )
     client.post(f"/admissions/{admission['id']}/discharge", json={"disposition": "home"})
 
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": patient["id"]}).json()
 
     # Newest first. Billing's invoice follows the discharge that caused it.
@@ -253,4 +254,5 @@ def test_inpatient_journey_lands_in_the_patient_audit_trail(client):
         "PatientAdmitted",
         "PatientRegistered",
     ]
+    drain_outbox_into_audit(client.app)
     assert client.get("/audit/verify").json()["valid"] is True

@@ -14,7 +14,7 @@ from hms.modules.admissions.events import (
 )
 from hms.modules.admissions.models import Admission
 from hms.modules.billing.models import Tariff
-from tests.conftest import register_patient
+from tests.conftest import drain_outbox_into_audit, only_in_sync_audit_mode, register_patient
 
 ADMISSION_FEE, GENERAL_DAY, ICU_DAY = 25_000, 40_000, 180_000
 
@@ -81,6 +81,7 @@ def test_discharge_issues_the_invoice(client):
         ("BED_DAY_GENERAL", 1),  # a day case: no midnight crossed
     ]
     assert account["total_minor"] == account["balance_minor"] == ADMISSION_FEE + GENERAL_DAY
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": admission["patient_id"]}).json()
     assert trail[0]["event_name"] == "InvoiceIssued"
     assert trail[0]["payload"]["total_minor"] == ADMISSION_FEE + GENERAL_DAY
@@ -102,6 +103,7 @@ def test_payments_settle_the_invoice(client):
     assert rest.status_code == 201 and rest.json()["status"] == "paid"
     assert [p["received_by"] for p in rest.json()["payments"]] == ["dr.test", "dr.test"]
     assert after_paid.status_code == 422
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": admission["patient_id"]}).json()
     assert [e["event_name"] for e in trail[:3]] == [
         "InvoicePaid",
@@ -138,6 +140,7 @@ def test_cancelling_an_admission_voids_its_account(client):
     assert account["status"] == "void"
     assert account["total_minor"] == 0
     assert account["void_reason"] == "Wrong patient selected"
+    drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": admission["patient_id"]}).json()
     assert [e["event_name"] for e in trail[:2]] == ["BillingAccountVoided", "AdmissionCancelled"]
     # The patient may be admitted again once the bed is cleaned.
@@ -246,6 +249,7 @@ def test_multi_day_stay_with_transfer_is_billed_by_midnight_census(client):
     assert account["total_minor"] == ADMISSION_FEE + GENERAL_DAY + 3 * ICU_DAY
 
 
+@only_in_sync_audit_mode
 def test_redelivered_events_are_processed_once(client):
     """A message broker may deliver twice (Phase 2). Billing must not double-charge."""
     patient_id = register_patient(client)["id"]

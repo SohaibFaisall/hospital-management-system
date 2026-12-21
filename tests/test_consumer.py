@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pika
@@ -377,3 +378,70 @@ def test_a_message_is_acknowledged_only_after_its_transaction_commits(
 
     assert steps.index("commit") < steps.index("ack")
     assert count(db, AuditEntry) == 1
+
+
+# --- The loop survives (no broker needed) ----------------------------------------
+
+
+def fake_broker(monkeypatch, deliveries):
+    """Replaces pika.BlockingConnection with one whose channel yields `deliveries`
+    (None means an idle poll). Returns the channel mock."""
+    channel = MagicMock()
+    channel.consume.return_value = iter(
+        [
+            (None, None, None) if d is None else (MagicMock(delivery_tag=1), None, d)
+            for d in deliveries
+        ]
+    )
+    connection = MagicMock()
+    connection.channel.return_value = channel
+    monkeypatch.setattr(pika, "BlockingConnection", lambda parameters: connection)
+    return channel
+
+
+def test_an_idle_poll_resets_the_back_off(db, monkeypatch):
+    consumer = consumer_for(db, audit.record_event)
+    fake_broker(monkeypatch, [None])
+    consumer._failures = 6
+
+    consumer._consume()
+
+    assert consumer._failures == 0
+
+
+def test_a_handled_message_resets_the_back_off(db, monkeypatch):
+    consumer = consumer_for(db, audit.record_event)
+    channel = fake_broker(monkeypatch, [event_codec.encode(registered())])
+    consumer._failures = 6
+
+    consumer._consume()
+
+    channel.basic_ack.assert_called_once()
+    assert consumer._failures == 0
+
+
+def test_run_forever_survives_an_unexpected_exception(db, monkeypatch, caplog):
+    consumer = consumer_for(db, audit.record_event)
+    calls = []
+
+    def consume() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RecursionError("maximum recursion depth exceeded")
+        consumer.stop()
+
+    monkeypatch.setattr(consumer, "_consume", consume)
+    thread = threading.Thread(target=consumer.run_forever, daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert len(calls) == 2  # it went round again
+    assert "RecursionError" in caplog.text and "Traceback" in caplog.text
+
+
+def test_a_pathologically_nested_body_is_dead_lettered_not_retried_forever(db):
+    consumer = consumer_for(db, audit.record_event)
+    body = b'{"a":' * 200_000 + b"1" + b"}" * 200_000
+
+    assert consumer.process(body) is False
