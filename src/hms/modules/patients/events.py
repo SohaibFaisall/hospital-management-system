@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from hms.shared import event_codec
 from hms.shared.events import DomainEvent
 
 
@@ -25,3 +26,9 @@ class PatientRecordViewed(DomainEvent):
     @property
     def subject_id(self) -> str:
         return self.patient_id
+
+
+event_codec.register(
+    PatientRegistered,
+    PatientRecordViewed,
+)

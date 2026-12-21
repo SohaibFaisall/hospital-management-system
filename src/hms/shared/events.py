@@ -64,3 +64,13 @@ class EventBus:
             handler(event, session)
         for handler in self._handlers[type(event)]:
             handler(event, session)
+
+    def deliver(self, event: DomainEvent, session: Session) -> None:
+        """Run the type-specific handlers only, never the catch-alls.
+
+        Used by consumers of events that arrived from another service: the audit and
+        outbox catch-alls already ran where the event was published, so running them
+        here would record it a second time.
+        """
+        for handler in self._handlers[type(event)]:
+            handler(event, session)

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from hms.shared import event_codec
 from hms.shared.events import DomainEvent
 
 
@@ -28,3 +29,9 @@ class AppointmentCancelled(DomainEvent):
     @property
     def subject_id(self) -> str:
         return self.patient_id
+
+
+event_codec.register(
+    AppointmentBooked,
+    AppointmentCancelled,
+)

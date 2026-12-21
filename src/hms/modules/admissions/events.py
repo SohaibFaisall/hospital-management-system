@@ -5,6 +5,7 @@ Billing subscribes to the admission lifecycle events to run its saga (ADR-0009).
 
 from dataclasses import dataclass
 
+from hms.shared import event_codec
 from hms.shared.events import DomainEvent
 
 
@@ -70,3 +71,12 @@ class BedStatusChanged(DomainEvent):
     from_status: str
     to_status: str
     reason: str | None
+
+
+event_codec.register(
+    PatientAdmitted,
+    PatientTransferred,
+    PatientDischarged,
+    AdmissionCancelled,
+    BedStatusChanged,
+)

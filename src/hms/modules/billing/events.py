@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from hms.shared import event_codec
 from hms.shared.events import DomainEvent
 
 
@@ -61,3 +62,12 @@ class TariffChanged(DomainEvent):
     code: str
     old_price_minor: int
     new_price_minor: int
+
+
+event_codec.register(
+    InvoiceIssued,
+    PaymentRecorded,
+    InvoicePaid,
+    BillingAccountVoided,
+    TariffChanged,
+)
