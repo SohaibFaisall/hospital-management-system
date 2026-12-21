@@ -26,6 +26,7 @@ from hms.config import Settings
 from hms.main import create_app
 from hms.modules.billing.service import seed_default_tariffs
 from hms.shared.auth import Role, decode
+from hms.shared.db import Database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_DATABASE_URL = os.environ.get("HMS_TEST_DATABASE_URL")
@@ -67,10 +68,19 @@ def auth_headers(username: str, *roles: str) -> dict[str, str]:
 DEFAULT_HEADERS = auth_headers("dr.test", *ALL_ROLES)
 
 TABLES = (
-    "audit_log, billing_processed_events, billing_payments, billing_charge_lines,"
+    "outbox, audit_log, billing_processed_events, billing_payments, billing_charge_lines,"
     " billing_stay_segments, billing_accounts, tariffs,"
     " bed_assignments, admissions, beds, wards, appointments, practitioners, patients"
 )
+
+
+@pytest.fixture(scope="session")
+def rabbitmq_url() -> str:
+    """The Compose broker (`docker compose --profile broker up -d rabbitmq`)."""
+    url = os.environ.get("HMS_TEST_RABBITMQ_URL")
+    if not url:
+        pytest.skip("set HMS_TEST_RABBITMQ_URL to run the RabbitMQ tests")
+    return url
 
 
 @pytest.fixture(scope="session")
@@ -106,6 +116,20 @@ def client(postgres_url: str | None) -> Iterator[TestClient]:
     with TestClient(app, headers=DEFAULT_HEADERS) as test_client:
         yield test_client
     app.state.db.engine.dispose()
+
+
+@pytest.fixture
+def database(postgres_url: str | None) -> Iterator[Database]:
+    """A bare Database (no app) with an empty schema, for the outbox and relay tests."""
+    if postgres_url:
+        db = Database(postgres_url)
+        with db.engine.begin() as connection:
+            connection.execute(text("TRUNCATE outbox RESTART IDENTITY"))
+    else:
+        db = Database("sqlite://")
+        db.create_schema()
+    yield db
+    db.engine.dispose()
 
 
 def is_postgres(client: TestClient) -> bool:

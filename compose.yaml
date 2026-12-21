@@ -1,6 +1,8 @@
 # Local development infrastructure. Start with: docker compose up -d
 # Application profiles (each adds the app tier on top of db and keycloak):
 #   docker compose --profile m-sync up -d --build     the monolith behind the gateway
+#   docker compose --profile m-async up -d --build    the same plus RabbitMQ (background audit)
+#   docker compose --profile broker up -d rabbitmq    RabbitMQ alone, for the broker tests
 # The application tier has an equal CPU/memory budget in every profile (tests/test_compose_budget.py).
 # Credentials here are for local development only; never reuse them anywhere else.
 name: hms
@@ -63,10 +65,10 @@ services:
       resources:
         limits: {cpus: "1.0", memory: 1024M}
 
-  monolith:
+  monolith: &monolith
     build: .
     image: hms:dev
-    profiles: [m-sync, m-async]
+    profiles: [m-sync]
     environment:
       HMS_DATABASE_URL: postgresql+psycopg://hms:hms_local_dev@db:5432/hms_mono
       # Tokens name the public address as issuer; the signing keys are fetched over the
@@ -91,11 +93,43 @@ services:
       - "127.0.0.1:8100:80"
     volumes:
       - ./docker/gateway/m.conf:/etc/nginx/conf.d/default.conf:ro
-    depends_on:
-      - monolith
+    # No depends_on: the upstream is resolved per request, and which monolith service
+    # exists depends on the profile (monolith or monolith-async).
     deploy:
       resources:
         limits: {cpus: "0.2", memory: 64M}
+    restart: unless-stopped
+
+  monolith-async:
+    # The same image as `monolith`, with less CPU and memory because RabbitMQ shares the
+    # application budget in this profile. Answers to the name `monolith` for the gateway.
+    <<: *monolith
+    profiles: [m-async]
+    networks:
+      default:
+        aliases: [monolith]
+    deploy:
+      resources:
+        limits: {cpus: "2.5", memory: 1600M}
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    profiles: [m-async, ms, broker]
+    environment:
+      RABBITMQ_DEFAULT_USER: hms
+      RABBITMQ_DEFAULT_PASS: hms_local_dev
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 15s
+    deploy:
+      resources:
+        limits: {cpus: "0.3", memory: 384M}
     restart: unless-stopped
 
 volumes:

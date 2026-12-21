@@ -1,0 +1,227 @@
+"""Publishes outbox rows to RabbitMQ, in id order, with publisher confirms.
+
+Guarantees (at-least-once, ordered per database):
+- A row is marked sent only after the broker confirmed it, in the same transaction that
+  read it. A failed publish leaves the row unsent and the next `drain_once` retries it.
+  If the process dies between the confirm and the commit the row is published again, so
+  consumers must ignore an `event_id` they have already handled (`message_id` carries it).
+- Only one relay per database publishes: the leader holds a PostgreSQL advisory lock on a
+  dedicated connection for as long as it leads. The others do nothing until it is released
+  (`stop()`, or the connection or process dying).
+- Broker or database trouble is logged and retried with back-off capped at 2 s; it never
+  escapes the background thread.
+"""
+
+import logging
+import threading
+
+import pika
+from pika.exceptions import AMQPError
+from sqlalchemy import select, text
+from sqlalchemy.engine import Connection
+
+from hms.shared.db import Database
+from hms.shared.outbox import OutboxMessage
+from hms.shared.time import utcnow
+
+logger = logging.getLogger(__name__)
+
+EXCHANGE = "hms.events"
+DEAD_EXCHANGE = "hms.dead"
+LEADER_LOCK = "hms.relay"
+MAX_BACKOFF_SECONDS = 2.0
+_BROKER_ERRORS = (AMQPError, OSError)
+
+
+class Relay:
+    def __init__(
+        self,
+        database: Database,
+        rabbitmq_url: str,
+        *,
+        poll_interval_ms: int = 50,
+        batch: int = 100,
+    ) -> None:
+        self.database = database
+        self.rabbitmq_url = rabbitmq_url
+        self.poll_interval = poll_interval_ms / 1000
+        self.batch = batch
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._drain_lock = threading.Lock()  # drain_once, the loop and stop() never overlap
+        self._lock_connection: Connection | None = None
+        self._connection: pika.BlockingConnection | None = None
+        self._channel: pika.adapters.blocking_connection.BlockingChannel | None = None
+        self._failures = 0
+
+    # -- lifecycle -------------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="outbox-relay", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=10)
+            self._thread = None
+        with self._drain_lock:
+            self._disconnect_broker()
+            self._release_leadership()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            sent = 0
+            try:
+                sent = self.drain_once()
+                if sent == 0 and not self._failures:
+                    self._keep_connection_alive()
+            except Exception:  # the loop must outlive any single failure
+                self._failures += 1
+                logger.exception("Outbox relay round failed")
+            self._stop.wait(self._delay(sent))
+
+    def _delay(self, sent: int) -> float:
+        if self._failures:
+            return min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (self._failures - 1))
+        return 0.0 if sent else self.poll_interval
+
+    # -- one round -------------------------------------------------------------------
+
+    def drain_once(self) -> int:
+        """Publish up to `batch` unsent rows. Returns how many were sent and confirmed."""
+        with self._drain_lock:
+            if not self._is_leader():
+                return 0
+            with self.database.session_factory() as session, session.begin():
+                rows = session.scalars(
+                    select(OutboxMessage)
+                    .where(OutboxMessage.sent_at.is_(None))
+                    .order_by(OutboxMessage.id)
+                    .limit(self.batch)
+                    .with_for_update(skip_locked=True)
+                ).all()
+                if not rows:
+                    return 0
+                try:
+                    channel = self._open_channel()
+                except _BROKER_ERRORS as error:
+                    self._broker_failed("connect", error)
+                    return 0
+                sent = 0
+                for row in rows:
+                    try:
+                        channel.basic_publish(
+                            EXCHANGE,
+                            row.routing_key,
+                            row.body,
+                            pika.BasicProperties(
+                                delivery_mode=2,
+                                content_type="application/json",
+                                message_id=row.event_id,
+                            ),
+                        )
+                    except _BROKER_ERRORS as error:
+                        self._broker_failed("publish", error)
+                        break  # keep order: nothing after an unconfirmed row goes out
+                    row.sent_at = utcnow()
+                    sent += 1
+                if sent == len(rows):
+                    self._failures = 0
+                return sent  # leaving the block commits exactly the confirmed rows
+
+    def _broker_failed(self, step: str, error: Exception) -> None:
+        self._failures += 1
+        logger.warning("Outbox relay cannot %s (%s: %s)", step, type(error).__name__, error)
+        self._disconnect_broker()
+
+    # -- broker ----------------------------------------------------------------------
+
+    def _open_channel(self) -> pika.adapters.blocking_connection.BlockingChannel:
+        if (
+            self._connection is not None
+            and self._connection.is_open
+            and self._channel is not None
+            and self._channel.is_open
+        ):
+            return self._channel
+        self._disconnect_broker()
+        parameters = pika.URLParameters(self.rabbitmq_url)
+        parameters.socket_timeout = 2
+        parameters.connection_attempts = 1
+        connection = pika.BlockingConnection(parameters)
+        try:
+            channel = connection.channel()
+            channel.confirm_delivery()
+            channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
+            channel.exchange_declare(DEAD_EXCHANGE, exchange_type="topic", durable=True)
+        except BaseException:
+            _quietly(connection.close)
+            raise
+        self._connection, self._channel = connection, channel
+        return channel
+
+    def _keep_connection_alive(self) -> None:
+        """Answer broker heartbeats while idle so the connection is not dropped."""
+        with self._drain_lock:
+            if self._connection is None:
+                return
+            try:
+                self._connection.process_data_events(0)
+            except _BROKER_ERRORS as error:
+                self._broker_failed("keep the connection alive", error)
+
+    def _disconnect_broker(self) -> None:
+        connection, self._connection, self._channel = self._connection, None, None
+        if connection is not None:
+            _quietly(connection.close)
+
+    # -- leadership ------------------------------------------------------------------
+
+    def _is_leader(self) -> bool:
+        if self.database.engine.dialect.name != "postgresql":
+            return True  # SQLite (unit tests) has one process and no advisory locks
+        if self._lock_connection is not None:
+            try:
+                self._lock_connection.execute(text("SELECT 1"))
+                return True
+            except Exception:
+                # The connection died, and with it the lock. Compete for it again.
+                logger.warning("Outbox relay lost its leader connection")
+                self._release_leadership()
+        connection = self.database.engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        try:
+            acquired = connection.execute(
+                text("SELECT pg_try_advisory_lock(hashtext(:name))"), {"name": LEADER_LOCK}
+            ).scalar()
+        except BaseException:
+            _quietly(connection.close)
+            raise
+        if not acquired:
+            connection.close()
+            return False
+        self._lock_connection = connection
+        return True
+
+    def _release_leadership(self) -> None:
+        connection, self._lock_connection = self._lock_connection, None
+        if connection is None:
+            return
+        try:
+            connection.execute(
+                text("SELECT pg_advisory_unlock(hashtext(:name))"), {"name": LEADER_LOCK}
+            )
+        except Exception:
+            # Cannot unlock: drop the physical connection instead, which frees the lock.
+            _quietly(connection.invalidate)
+        _quietly(connection.close)
+
+
+def _quietly(call) -> None:
+    try:
+        call()
+    except Exception:
+        logger.debug("Ignored an error while cleaning up", exc_info=True)

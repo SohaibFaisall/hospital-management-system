@@ -1,0 +1,233 @@
+"""The relay publishes outbox rows to RabbitMQ in order, once, and survives outages.
+
+Tests that need a broker use the `rabbitmq_url` fixture (HMS_TEST_RABBITMQ_URL).
+"""
+
+import time
+import uuid
+from collections.abc import Iterator
+
+import pika
+import pytest
+from pika.exceptions import NackError
+from sqlalchemy import func, select, text
+
+from hms.modules.patients.events import PatientRegistered
+from hms.shared import event_codec
+from hms.shared.db import Database
+from hms.shared.events import EventBus
+from hms.shared.outbox import OutboxMessage, OutboxWriter
+from hms.shared.relay import DEAD_EXCHANGE, EXCHANGE, Relay
+
+CLOSED_PORT_URL = "amqp://hms:hms_local_dev@127.0.0.1:1/"
+
+
+def write_events(database: Database, count: int) -> list[str]:
+    bus = EventBus()
+    bus.subscribe_all(OutboxWriter("patients"))
+    events = [PatientRegistered(patient_id=f"p{n}", mrn=f"MRN-{n}") for n in range(count)]
+    for event in events:  # one transaction each, as separate requests would be
+        with database.session_factory.begin() as session:
+            bus.publish(event, session)
+    return [event.event_id for event in events]
+
+
+def unsent_count(database: Database) -> int:
+    with database.session_factory() as session:
+        return session.scalar(
+            select(func.count()).select_from(OutboxMessage).where(OutboxMessage.sent_at.is_(None))
+        )
+
+
+class BoundQueue:
+    """A queue bound to `#` on the events exchange, read with basic_get."""
+
+    def __init__(self, url: str) -> None:
+        self.connection = pika.BlockingConnection(pika.URLParameters(url))
+        self.channel = self.connection.channel()
+        self.channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
+        self.name = f"test-{uuid.uuid4()}"
+        self.channel.queue_declare(self.name, exclusive=True, auto_delete=True)
+        self.channel.queue_bind(self.name, EXCHANGE, "#")
+
+    def receive(self, count: int, timeout: float = 10.0) -> list[tuple]:
+        """Up to `count` (message_id, routing_key, delivery_mode, body) tuples."""
+        received: list[tuple] = []
+        deadline = time.monotonic() + timeout
+        while len(received) < count and time.monotonic() < deadline:
+            method, properties, body = self.channel.basic_get(self.name, auto_ack=True)
+            if method is None:
+                time.sleep(0.02)
+                continue
+            received.append(
+                (properties.message_id, method.routing_key, properties.delivery_mode, body)
+            )
+        return received
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+@pytest.fixture
+def queue(rabbitmq_url: str) -> Iterator[BoundQueue]:
+    test_queue = BoundQueue(rabbitmq_url)
+    yield test_queue
+    test_queue.close()
+
+
+def test_relay_publishes_in_id_order_and_marks_sent(database, rabbitmq_url, queue):
+    event_ids = write_events(database, 5)
+    relay = Relay(database, rabbitmq_url)
+    try:
+        assert relay.drain_once() == 5
+    finally:
+        relay.stop()
+
+    received = queue.receive(5)
+    assert [message[0] for message in received] == event_ids
+    assert {message[1] for message in received} == {"patients.PatientRegistered"}
+    assert {message[2] for message in received} == {2}  # persistent
+    assert event_codec.decode(received[0][3]).event_id == event_ids[0]
+    with database.session_factory() as session:
+        assert all(row.sent_at is not None for row in session.scalars(select(OutboxMessage)))
+    assert unsent_count(database) == 0
+
+
+def test_relay_declares_both_exchanges(database, rabbitmq_url):
+    relay = Relay(database, rabbitmq_url)
+    write_events(database, 1)
+    try:
+        relay.drain_once()
+    finally:
+        relay.stop()
+    connection = pika.BlockingConnection(pika.URLParameters(rabbitmq_url))
+    try:
+        channel = connection.channel()
+        # passive declare raises if the exchange is missing or declared differently
+        channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True, passive=True)
+        channel.exchange_declare(DEAD_EXCHANGE, exchange_type="topic", durable=True, passive=True)
+    finally:
+        connection.close()
+
+
+def wait_until_sent(database: Database, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while unsent_count(database) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def test_only_one_relay_per_database_publishes(database, rabbitmq_url, queue, postgres_url):
+    if not postgres_url:
+        pytest.skip("leader election uses a PostgreSQL advisory lock")
+    event_ids = write_events(database, 50)
+    first = Relay(database, rabbitmq_url, batch=7)
+    second = Relay(database, rabbitmq_url, batch=7)
+    try:
+        first.start()
+        second.start()
+        wait_until_sent(database)
+    finally:
+        first.stop()
+        second.stop()
+
+    received = queue.receive(50)
+    assert [message[0] for message in received] == event_ids  # each once, in order
+    assert queue.receive(1, timeout=0.5) == []  # and nothing twice
+
+
+def test_the_relay_without_the_lock_sleeps_and_stop_hands_it_over(
+    database, rabbitmq_url, postgres_url
+):
+    if not postgres_url:
+        pytest.skip("leader election uses a PostgreSQL advisory lock")
+    write_events(database, 3)
+    leader = Relay(database, rabbitmq_url)
+    follower = Relay(database, rabbitmq_url)
+    try:
+        assert leader.drain_once() == 3
+        write_events(database, 2)
+        assert follower.drain_once() == 0  # the leader holds the lock
+        assert unsent_count(database) == 2
+        leader.stop()  # releases it
+        assert follower.drain_once() == 2
+    finally:
+        leader.stop()
+        follower.stop()
+
+
+def test_relay_survives_broker_outage(database, rabbitmq_url, queue):
+    event_ids = write_events(database, 3)
+    broken = Relay(database, CLOSED_PORT_URL)
+    try:
+        assert broken.drain_once() == 0  # does not raise
+        assert unsent_count(database) == 3
+    finally:
+        broken.stop()
+
+    healthy = Relay(database, rabbitmq_url)
+    try:
+        assert healthy.drain_once() == 3
+    finally:
+        healthy.stop()
+    assert [message[0] for message in queue.receive(3)] == event_ids
+
+
+def test_the_background_loop_keeps_running_through_an_outage(database):
+    write_events(database, 1)
+    relay = Relay(database, CLOSED_PORT_URL, poll_interval_ms=10)
+    try:
+        relay.start()
+        time.sleep(0.8)
+        assert relay._thread is not None and relay._thread.is_alive()
+        assert unsent_count(database) == 1
+    finally:
+        relay.stop()
+
+
+class FlakyChannel:
+    """Confirms every publish except the one numbered `fail_on` (1-based)."""
+
+    def __init__(self, fail_on: int | None) -> None:
+        self.fail_on = fail_on
+        self.published: list[str] = []
+
+    def basic_publish(self, exchange, routing_key, body, properties) -> None:
+        if len(self.published) + 1 == self.fail_on:
+            self.fail_on = None
+            raise NackError([])
+        self.published.append(properties.message_id)
+
+
+def test_a_row_is_marked_sent_only_when_the_broker_confirmed_it(database):
+    event_ids = write_events(database, 5)
+    channel = FlakyChannel(fail_on=3)
+    relay = Relay(database, CLOSED_PORT_URL)
+    relay._open_channel = lambda: channel
+
+    assert relay.drain_once() == 2  # the third publish was nacked
+    assert channel.published == event_ids[:2]
+    with database.session_factory() as session:
+        sent = [row.event_id for row in session.scalars(select(OutboxMessage)) if row.sent_at]
+    assert sent == event_ids[:2]
+
+    assert relay.drain_once() == 3  # the retry continues where it stopped, in order
+    assert channel.published == event_ids
+
+
+def test_connection_errors_are_not_raised_from_the_loop(database):
+    class Exploding(Relay):
+        def drain_once(self) -> int:
+            raise RuntimeError("database went away")
+
+    relay = Exploding(database, CLOSED_PORT_URL, poll_interval_ms=10)
+    try:
+        relay.start()
+        time.sleep(0.4)
+        assert relay._thread is not None and relay._thread.is_alive()
+    finally:
+        relay.stop()
+
+
+def test_the_database_fixture_is_clean(database):
+    with database.engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM outbox")).scalar() == 0

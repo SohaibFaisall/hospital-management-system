@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     threadpool_size: int = 40  # threads that run synchronous endpoints
     audit_lock_timeout_ms: int = 5000  # give up waiting for the audit chain: 503, not a hang
 
+    # Message broker and the outbox relay that publishes to it (Phase 2).
+    rabbitmq_url: str = "amqp://hms:hms_local_dev@127.0.0.1:5672/"
+    outbox_poll_interval_ms: int = 50
+
     # Billing. Synthetic prices; bed days are counted at midnight in the hospital's timezone.
     billing_currency: str = "GBP"
     hospital_timezone: str = "Europe/London"

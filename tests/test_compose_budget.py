@@ -38,9 +38,23 @@ def app_tier(profile: str) -> tuple[float, int]:
 
 @pytest.mark.parametrize("profile", ["m-sync", "m-async", "ms"])
 def test_application_tier_budget_is_equal(profile):
-    if not services_in(profile):
-        pytest.skip(f"profile {profile} not defined yet")
+    if set(services_in(profile)) <= {"rabbitmq"}:
+        pytest.skip(f"profile {profile} has no application services yet")
     assert app_tier(profile) == APP_TIER_BUDGET
+
+
+def test_every_service_but_shared_infrastructure_declares_profiles():
+    # A service without `profiles` starts in every profile and would escape the budget.
+    missing = [
+        name
+        for name, definition in SERVICES.items()
+        if name not in SHARED_INFRASTRUCTURE and not definition.get("profiles")
+    ]
+    assert missing == []
+
+
+def test_the_broker_profile_is_only_the_broker():
+    assert services_in("broker") == ["rabbitmq"]
 
 
 def test_shared_infrastructure_limits():
