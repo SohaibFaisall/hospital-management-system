@@ -7,9 +7,13 @@ Nothing is lost for lack of a consumer: the relay declares the consumer queues i
 an event published before a consumer first starts waits in its queue, and an event whose
 routing key matches no binding goes to `hms.unrouted` (the events exchange's alternate
 exchange) instead of being dropped after the broker's confirm.
+
+A message a consumer rejects is dead-lettered to `hms.dead` with the queue's own name as
+routing key, and `<queue>.dead` is bound to exactly that key. (Binding it to the queue's
+event keys would send every queue's rejects to `audit.all.dead`, which is bound to `#`.)
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 EXCHANGE = "hms.events"
@@ -22,9 +26,12 @@ DEAD_EXCHANGE = "hms.dead"
 class QueueDefinition:
     name: str
     bindings: tuple[str, ...]
-    arguments: dict[str, Any] = field(
-        default_factory=lambda: {"x-dead-letter-exchange": DEAD_EXCHANGE}
-    )
+
+    @property
+    def arguments(self) -> dict[str, Any]:
+        # The routing key is the queue's own name, so a rejected message reaches only its
+        # own `<queue>.dead` however many queues share a binding pattern.
+        return {"x-dead-letter-exchange": DEAD_EXCHANGE, "x-dead-letter-routing-key": self.name}
 
     @property
     def dead_name(self) -> str:
@@ -61,8 +68,8 @@ def declare(channel: Any) -> None:
 
 
 def declare_queue(channel: Any, queue: QueueDefinition) -> None:
-    channel.queue_declare(queue.name, durable=True, arguments=dict(queue.arguments))
+    channel.queue_declare(queue.name, durable=True, arguments=queue.arguments)
     channel.queue_declare(queue.dead_name, durable=True)
+    channel.queue_bind(queue.dead_name, DEAD_EXCHANGE, queue.name)
     for key in queue.bindings:
         channel.queue_bind(queue.name, EXCHANGE, key)
-        channel.queue_bind(queue.dead_name, DEAD_EXCHANGE, key)
