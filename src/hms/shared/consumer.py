@@ -12,6 +12,10 @@ the billing inbox are). For each message, in this order:
    A message that is out of attempts is rejected without requeue and the queue's
    dead-letter settings (see `topology`) move it to `<queue>.dead`.
 
+A database or connection failure is not the message's fault: `process` raises
+`StorageUnavailable` without using up attempts, `run_forever` closes the channel so the broker
+redelivers the message, logs a database outage and backs off before consuming again.
+
 `process` does the work for one body and needs no broker; it returns False when the message
 must be dead-lettered. `run_forever` is the loop around it for a worker process started on
 its own: such a process must import `hms.main` (or the modules' `events` modules) first, or
@@ -27,6 +31,7 @@ from typing import Any
 
 import pika
 from pika.exceptions import AMQPError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.orm import Session
 
 from hms.shared import event_codec, topology
@@ -41,6 +46,21 @@ _POLL_SECONDS = 0.5  # how often an idle consume loop looks at the stop flag
 _BROKER_ERRORS = (AMQPError, OSError)
 _UNDECODABLE = (event_codec.UnknownEventError, KeyError, TypeError, ValueError)
 # json.JSONDecodeError and UnicodeDecodeError are ValueErrors
+
+
+class StorageUnavailable(Exception):
+    """The database failed, not the message: it must be redelivered, never dead-lettered.
+
+    `process` raises it for connection-level failures (OperationalError, InterfaceError, an
+    invalidated connection). They do not count against `attempts`, because a message that
+    arrives during an outage is no more broken than one that arrives after it.
+    """
+
+
+def _is_infrastructure_failure(error: Exception) -> bool:
+    return isinstance(error, OperationalError | InterfaceError) or (
+        isinstance(error, DBAPIError) and error.connection_invalidated
+    )
 
 
 class Consumer:
@@ -67,7 +87,11 @@ class Consumer:
     # -- one message -----------------------------------------------------------------
 
     def process(self, body: bytes) -> bool:
-        """Handle one message body. False means it must be dead-lettered."""
+        """Handle one message body. False means it must be dead-lettered.
+
+        Raises `StorageUnavailable` when the database, not the message, is at fault; the
+        caller must leave the message unacknowledged so the broker redelivers it.
+        """
         try:
             event = event_codec.decode(body)
         except _UNDECODABLE as error:
@@ -80,6 +104,8 @@ class Consumer:
                     self.handler(event, session)
                 return True  # committed
             except Exception as error:  # the session has rolled back
+                if _is_infrastructure_failure(error):
+                    raise StorageUnavailable(f"{type(error).__name__}: {error}") from error
                 reason = f"{type(error).__name__}: {error}"
                 logger.warning(
                     "Queue %s: handler failed on event %s (attempt %d of %d): %s",
@@ -111,6 +137,14 @@ class Consumer:
             try:
                 self._consume()
                 failures = 0
+            except StorageUnavailable as error:
+                failures += 1
+                logger.error(
+                    "Queue %s: database outage, message left for redelivery (%s)",
+                    self.queue.name,
+                    error,
+                )
+                self._stop.wait(min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (failures - 1)))
             except _BROKER_ERRORS as error:
                 failures += 1
                 logger.warning(

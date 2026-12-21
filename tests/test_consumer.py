@@ -14,6 +14,7 @@ import pika
 import pytest
 from sqlalchemy import event as sa_event
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 
 from hms.main import create_event_bus  # noqa: F401  (importing hms.main registers every event)
 from hms.modules.admissions.events import PatientAdmitted
@@ -23,7 +24,7 @@ from hms.modules.billing.models import BillingAccount
 from hms.modules.billing.service import BillingSaga, seed_default_tariffs
 from hms.modules.patients.events import PatientRegistered
 from hms.shared import event_codec, topology
-from hms.shared.consumer import Consumer
+from hms.shared.consumer import Consumer, StorageUnavailable
 from hms.shared.db import Database
 from hms.shared.events import DomainEvent, EventBus
 
@@ -166,6 +167,31 @@ def test_the_number_of_attempts_is_configurable(db):
     assert handler.calls == 5
 
 
+class DatabaseDown:
+    """Fails with a connection error `failures` times, after writing, then succeeds."""
+
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.calls = 0
+
+    def __call__(self, event: DomainEvent, session) -> None:
+        self.calls += 1
+        audit.record_event(event, session)
+        if self.calls <= self.failures:
+            raise OperationalError("SELECT 1", {}, ConnectionError("database is down"))
+
+
+def test_a_database_outage_asks_for_a_requeue_and_never_dead_letters(db):
+    handler = DatabaseDown(failures=99)
+    consumer = consumer_for(db, handler)
+
+    with pytest.raises(StorageUnavailable):
+        consumer.process(event_codec.encode(registered()))
+
+    assert handler.calls == 1  # an outage does not use up the attempts
+    assert count(db, AuditEntry) == 0
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -302,6 +328,30 @@ def test_a_failing_handler_is_retried_and_then_dead_lettered_through_the_broker(
 
     assert handler.calls == 3
     assert count(db, AuditEntry) == 0
+
+
+def test_a_message_hit_by_a_database_outage_is_redelivered_and_processed_once(
+    db, rabbitmq_url, clean_topology
+):
+    channel = clean_topology
+    handler = DatabaseDown(failures=2)
+    event = registered("p6")
+    publish(channel, "patients.PatientRegistered", event_codec.encode(event), event.event_id)
+
+    consumer = Consumer(
+        db, rabbitmq_url, queue=topology.AUDIT_QUEUE, handler=handler, retry_pause=0.01
+    )
+    thread = run_in_background(consumer)
+    try:
+        assert wait_for(lambda: count(db, AuditEntry) == 1)
+    finally:
+        consumer.stop()
+        thread.join(timeout=10)
+
+    assert handler.calls == 3  # two outages, then success
+    assert count(db, AuditEntry) == 1
+    assert depth(channel, topology.AUDIT_QUEUE.dead_name) == 0
+    assert depth(channel, topology.AUDIT_QUEUE.name) == 0
 
 
 def test_a_message_is_acknowledged_only_after_its_transaction_commits(
