@@ -26,6 +26,8 @@ MOST_LETTERS = 1000  # the most the management API returns at once
 TARIFF = "BED_DAY_PEDIATRIC"
 LIMIT_SECONDS = 3.0
 RECOVERY_SECONDS = 90.0
+# Once Patients is healthy again, how long its callers may go on answering 503.
+CALLERS_RECOVERY_SECONDS = 15.0
 GENERAL_DAY_CASE = 25_000 + 40_000  # the admission fee and one general bed day, in pence
 
 
@@ -133,6 +135,18 @@ def test_ward_without_tariff_admits_and_dead_letters(hospital, make_ward):
     assert len(dead_letters()) == depth
 
 
+def post_once_recovered(client: httpx.Client, path: str, body: dict) -> dict:
+    """Post until the answer is not 503, then expect 201. A 503 has saved nothing, and the
+    service refuses a second admission of the patient or a second booking of the same time,
+    so trying again cannot make two."""
+
+    def answered() -> httpx.Response | None:
+        response = client.post(path, json=body)
+        return None if response.status_code == 503 else response
+
+    return created(eventually(answered, timeout=CALLERS_RECOVERY_SECONDS, interval=1))
+
+
 def test_patients_down_gives_503(hospital, make_ward):
     patient, practitioner = hospital.patient(), hospital.practitioner()
     ward = make_ward()
@@ -146,10 +160,13 @@ def test_patients_down_gives_503(hospital, make_ward):
 
         eventually(answers, timeout=RECOVERY_SECONDS, interval=1)
 
+    admit = admission(patient, ward.beds[0])
+    book = booking(patient["id"], practitioner["id"])
+
     with support.stopped("patients", patients_healthy):
         for client, path, body in (
-            (hospital.doctor, "/admissions", admission(patient, ward.beds[0])),
-            (hospital.receptionist, "/appointments", booking(patient["id"], practitioner["id"])),
+            (hospital.doctor, "/admissions", admit),
+            (hospital.receptionist, "/appointments", book),
         ):
             started = time.monotonic()
             response = client.post(path, json=body)
@@ -167,11 +184,23 @@ def test_patients_down_gives_503(hospital, make_ward):
         beds = ok(hospital.nurse.get(f"/wards/{ward.id}/beds"))
         assert {bed["status"] for bed in beds} == {"available"}
 
+    # Admissions and Scheduling, which saw Patients fail, must be able to reach it again.
+    stay = post_once_recovered(hospital.doctor, "/admissions", admit)
+    appointment = post_once_recovered(hospital.receptionist, "/appointments", book)
+    reason = {"reason": "End-to-end clean-up"}
+    ok(hospital.receptionist.post(f"/appointments/{appointment['id']}/cancel", json=reason))
+    ok(hospital.doctor.post(f"/admissions/{stay['id']}/cancel", json=reason))
+
     assert ok(hospital.nurse.get(f"/patients/{patient['id']}"))["id"] == patient["id"]
     hospital.assert_audited(
         patient["id"],
         ("PatientRegistered", "reception.rita"),
         ("PatientRecordViewed", "nurse.joy"),
+        ("PatientAdmitted", "dr.ali"),
+        ("AdmissionCancelled", "dr.ali"),
+        ("BillingAccountVoided", "dr.ali"),
+        ("AppointmentBooked", "reception.rita"),
+        ("AppointmentCancelled", "reception.rita"),
     )
 
 

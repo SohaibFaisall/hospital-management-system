@@ -322,6 +322,33 @@ def test_each_request_gets_the_full_time_limit():
     assert statuses == [404, 404, 404]
 
 
+@pytest.mark.parametrize("trouble", ["errors", "hangs"])
+def test_the_same_directory_succeeds_once_the_callee_answers_again(trouble):
+    healthy, released = threading.Event(), threading.Event()
+
+    def answer(path: str, headers: dict[str, str]) -> tuple[int, bytes]:
+        if healthy.is_set():
+            return 200, b'{"exists": true}'
+        if trouble == "hangs":
+            released.wait(30)
+        return 500, b""
+
+    with stub_service(answer) as url:
+        # One thread and two connections: anything a failed call keeps hold of shows.
+        directory = HttpDirectory(url, NOWHERE, 1.0, lambda: "token", max_connections=1)
+        try:
+            for _ in range(3):
+                with pytest.raises(ServiceUnavailableError):
+                    directory.patient_exists(None, "p1")
+
+            healthy.set()
+
+            assert directory.patient_exists(None, "p1") is True
+        finally:
+            released.set()
+            directory.close()
+
+
 def test_booking_with_patients_down_gives_503_and_saves_nothing():
     app = service_app("scheduling", in_memory(patients_url=NOWHERE))
     with TestClient(app, headers=DEFAULT_HEADERS) as client:
