@@ -159,6 +159,17 @@ def test_any_loss_or_unfinished_check_fails_and_is_told_first(changes, told):
     assert report.index(told) < report.index("## Phases")
 
 
+def test_an_unread_discharge_count_is_unknown_not_negative():
+    values = result(discharged=0, discharged_before=20, invoices_missing=None)
+
+    line = next(
+        line for line in fault_test.build_report(values).splitlines() if "Discharged adm" in line
+    )
+
+    assert line.startswith("- Discharged admissions: unknown (Locust saw 10 ")
+    assert "-20" not in line
+
+
 def test_the_report_says_what_was_run_and_what_was_not_measured():
     report = fault_test.build_report(
         result(requests=fault_test.parse_requests(REQUEST_LOG.splitlines()))
@@ -482,6 +493,18 @@ def test_a_compose_timeout_is_a_clear_error_with_what_was_printed(monkeypatch):
     assert "half a line" in str(caught.value)
     assert "still waiting" in str(caught.value)
     assert fault_test.stack.COMPOSE_TIMEOUT_SECONDS > 30  # longer than the stop grace period
+
+
+def test_an_inspect_that_hangs_is_a_clear_error(monkeypatch):
+    def hang(command, timeout=None, **options):
+        assert timeout == fault_test.stack.INSPECT_TIMEOUT_SECONDS
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(fault_test.stack, "run_tree", hang)
+    monkeypatch.setattr(fault_test.stack, "project_container_ids", lambda: ["abc"])
+
+    with pytest.raises(fault_test.stack.StackError, match="docker inspect abc did not finish"):
+        fault_test.stack.stack_info("ms")
 
 
 def test_a_stop_that_times_out_in_the_restart_does_not_skip_the_start(monkeypatch, capsys):

@@ -636,8 +636,7 @@ def build_report(result: dict[str, Any]) -> str:
         f"- Outbox events: {result['published']}; without an audit entry: "
         f"{'unknown' if result['lost'] is None else sum(map(len, result['lost'].values()))}; "
         f"audit entries of no outbox event: {result['unexpected_audit_entries']}",
-        f"- Discharged admissions: {result['discharged']}, of which "
-        f"{result['discharged'] - result['discharged_before']} in this run (Locust saw "
+        f"- Discharged admissions: {_discharged(result)} (Locust saw "
         f"{result['locust_discharges']} discharges succeed); without an invoice: "
         f"{_count(result['invoices_missing'])}; with more than one: "
         f"{_count(result['invoices_repeated'])}",
@@ -660,6 +659,13 @@ def build_report(result: dict[str, Any]) -> str:
 
 def _count(items: list | None) -> str:
     return "unknown" if items is None else str(len(items))
+
+
+def _discharged(result: dict[str, Any]) -> str:
+    if result["invoices_missing"] is None:  # the end queries failed: there is no count
+        return "unknown"
+    total = result["discharged"]
+    return f"{total}, of which {total - result['discharged_before']} in this run"
 
 
 def _chain(chain: dict | None) -> str:

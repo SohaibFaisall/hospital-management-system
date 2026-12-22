@@ -242,12 +242,12 @@ def test_a_version_naming_a_protected_database_touches_nothing(monkeypatch, prot
 def test_a_failed_command_is_reported_without_database_passwords(monkeypatch):
     url = "postgresql+psycopg://hms_billing:hms_billing_local_dev@db:5432/hms_billing"
 
-    def fail(command, **_):
+    def fail(command, timeout=None, **_):
         return subprocess.CompletedProcess(
             command, 1, f"connecting to {url}", "amqp://hms:hms_local_dev@rabbitmq:5672/ refused"
         )
 
-    monkeypatch.setattr(subprocess, "run", fail)
+    monkeypatch.setattr(prepare_stack.stack, "run_tree", fail)
 
     with pytest.raises(SystemExit) as failed:
         prepare_stack.compose("run", "-e", f"HMS_DATABASE_URL={url}", "billing")
@@ -256,6 +256,23 @@ def test_a_failed_command_is_reported_without_database_passwords(monkeypatch):
     assert "local_dev" not in message
     assert "postgresql+psycopg://hms_billing:***@db:5432/hms_billing" in message
     assert "amqp://hms:***@rabbitmq:5672/ refused" in message
+
+
+def test_a_hung_command_ends_with_a_clear_error_without_database_passwords(monkeypatch):
+    url = "postgresql+psycopg://hms_billing:hms_billing_local_dev@db:5432/hms_billing"
+
+    def hang(command, timeout=None, **_):
+        assert timeout == prepare_stack.COMPOSE_TIMEOUT_SECONDS
+        raise subprocess.TimeoutExpired(command, timeout, f"connecting to {url}", "waiting")
+
+    monkeypatch.setattr(prepare_stack.stack, "run_tree", hang)
+
+    with pytest.raises(SystemExit, match="did not finish within") as failed:
+        prepare_stack.compose("run", "-e", f"HMS_DATABASE_URL={url}", "billing")
+
+    assert "local_dev" not in str(failed.value)
+    assert "waiting" in str(failed.value)
+    assert prepare_stack.COMPOSE_TIMEOUT_SECONDS > 600  # the import is one call
 
 
 # --- The MS version ---------------------------------------------------------------

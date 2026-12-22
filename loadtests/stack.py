@@ -32,6 +32,7 @@ SERVICES = ("patients", "scheduling", "admissions", "billing", "audit")
 GATEWAYS = ("gateway", "ms-gateway")
 # Well over the 30 s stop grace period and the slowest normal call: only a hang reaches it.
 COMPOSE_TIMEOUT_SECONDS = 120.0
+INSPECT_TIMEOUT_SECONDS = 60.0
 KILL_WAIT_SECONDS = 5.0  # for the killed processes' output to end
 # The application containers that run in each version, and no others.
 APP_SERVICES = {
@@ -272,7 +273,13 @@ def container_record(inspected: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _docker_output(*args: str) -> str:
-    result = docker(*args)
+    try:
+        result = docker(*args, timeout=INSPECT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise StackError(
+            f"docker {' '.join(args[:2])} did not finish within "
+            f"{INSPECT_TIMEOUT_SECONDS:.0f} s. Is Docker responding?"
+        ) from error
     if result.returncode != 0:
         raise StackError(f"docker {' '.join(args[:2])} failed:\n{result.stderr}")
     return result.stdout.strip()

@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pika
+import stack
 from pika.exceptions import AMQPError, ChannelClosedByBroker
 
 from hms.services.app import SERVICES
@@ -61,6 +62,8 @@ BROKER_QUEUES = (
     *(name for queue in topology.QUEUES for name in (queue.name, queue.dead_name)),
     topology.UNROUTED_QUEUE,
 )
+# The longest call is the import, about 4 minutes: only a hang reaches this.
+COMPOSE_TIMEOUT_SECONDS = 1200.0
 SETTLE_TIMEOUT_SECONDS = 1800.0
 SETTLE_POLL_SECONDS = 5.0
 HEALTH_TIMEOUT_SECONDS = 120.0
@@ -99,14 +102,15 @@ class Version:
 
 
 def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        ["docker", "compose", *args],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+    try:
+        result = stack.docker("compose", *args, timeout=COMPOSE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        message = (
+            f"docker compose {' '.join(args)} did not finish within "
+            f"{COMPOSE_TIMEOUT_SECONDS:.0f} s. Is Docker responding?\n"
+            f"{error.stdout or ''}{error.stderr or ''}"
+        )
+        raise SystemExit(redact(message)) from None
     if check and result.returncode != 0:
         message = f"docker compose {' '.join(args)} failed:\n{result.stdout}{result.stderr}"
         raise SystemExit(redact(message))
