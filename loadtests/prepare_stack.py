@@ -3,12 +3,19 @@
     python loadtests/prepare_stack.py --version m-sync
 
 Only the databases of the chosen version are dropped and recreated; `hms`, `hms_test` and
-`postgres` are never touched. The compose stack for the version must already be running
-(`docker compose --profile m-sync up -d --build`). Data is imported by running the importer
-inside the application container, where the Synthea folder is mounted read-only at /synthea.
+`postgres` are never touched. The compose stack for the version must have been built and
+started once (`docker compose --profile m-sync up -d --build`). Data is imported by running
+the importer inside the application container, where the Synthea folder is mounted read-only
+at /synthea.
 
-A version maps to its databases, its migration step and its import step, so adding a
-version means adding one entry to VERSIONS.
+In order: every version's application services are stopped, so nothing publishes or consumes
+and two monoliths never both answer to `monolith`; the databases are recreated; the broker's
+queues are emptied, because messages outlive the database they were written from; the schema
+is migrated; this version's services are started; the data is imported; and, with background
+audit, the script waits until every outbox event has its audit entry.
+
+A version maps to its databases, its services, its migration step and its import step, so
+adding a version means adding one entry to VERSIONS.
 """
 
 import argparse
@@ -21,10 +28,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+import pika
+from pika.exceptions import AMQPError
+
+from hms.shared import topology
+
 REPO = Path(__file__).resolve().parent.parent
 PROTECTED_DATABASES = frozenset({"hms", "hms_test", "postgres", "template0", "template1"})
 SYNTHEA_MOUNT = "/synthea"
 DB_ADMIN = ["db", "psql", "-U", "hms", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-At"]
+BROKER_URL = "amqp://hms:hms_local_dev@127.0.0.1:5672/"  # compose.yaml's local broker
+# The application services of every version, and the profiles they are in.
+APP_SERVICES = ("monolith", "monolith-async", "audit-worker")
+APP_PROFILES = ("--profile", "m-sync", "--profile", "m-async")
+BROKER_QUEUES = (
+    *(name for queue in topology.QUEUES for name in (queue.name, queue.dead_name)),
+    topology.UNROUTED_QUEUE,
+)
+SETTLE_TIMEOUT_SECONDS = 1800.0
+SETTLE_POLL_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -39,9 +61,10 @@ class Version:
     databases: tuple[Database, ...]
     migrate: Callable[[], None]
     load: Callable[[], str]  # returns the importer's report
-    restart: tuple[str, ...]  # services whose pooled connections died with the dropped databases
+    services: tuple[str, ...]  # started after the reset; empty until the version is wired up
     gateway_health: str  # URL that answers 200 once the stack serves requests
     settle: Callable[[], None] | None = None  # waits for background work the import started
+    needs_broker: bool = False
 
 
 def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -71,13 +94,39 @@ def recreate_database(database: Database) -> None:
     sql(f'REVOKE CONNECT ON DATABASE "{database.name}" FROM PUBLIC')
 
 
+def stop_app_services() -> None:
+    compose(*APP_PROFILES, "stop", *APP_SERVICES)
+
+
+def broker_is_running() -> bool:
+    result = compose("--profile", "broker", "ps", "--status", "running", "-q", "rabbitmq")
+    return bool(result.stdout.strip())
+
+
+def purge_broker_queues() -> None:
+    # Over AMQP, not `rabbitmqctl`: that starts a second Erlang VM inside the broker's
+    # 0.3 CPU and takes about a minute per call.
+    connection = pika.BlockingConnection(pika.URLParameters(BROKER_URL))
+    try:
+        channel = connection.channel()
+        topology.declare(channel)  # a new broker has no queues yet
+        for queue in BROKER_QUEUES:
+            channel.queue_purge(queue)
+    finally:
+        connection.close()
+
+
 def exec_in(service: str, *command: str) -> str:
     return compose("exec", "-T", service, *command).stdout
 
 
-def migrate_in(service: str) -> Callable[[], None]:
+def migrate_in(profile: str, service: str) -> Callable[[], None]:
     def migrate() -> None:
-        exec_in(service, "alembic", "upgrade", "head")
+        # A one-off container: the service itself starts only once its schema exists.
+        compose(
+            "--profile", profile, "run", "--rm", "--no-deps", "-T", service,
+            "alembic", "upgrade", "head",
+        )  # fmt: skip
 
     return migrate
 
@@ -100,19 +149,28 @@ def wait_healthy(url: str, seconds: int = 60) -> None:
     raise SystemExit(f"{url} did not become healthy within {seconds} s")
 
 
-def wait_for_audit_to_catch_up(database: str, seconds: int = 1800) -> None:
-    """M-async: the import wrote its events to the outbox; wait until the worker has chained
-    them all, so a load test starts with no audit backlog."""
-    query = "SELECT (SELECT count(*) FROM outbox), (SELECT count(*) FROM audit_log)"
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+def wait_for_audit_to_catch_up(database: str) -> None:
+    """M-async: the import wrote its events to the outbox. Wait until each one has its audit
+    entry, so a load test starts with no backlog. Totals would not do: an entry without an
+    outbox row would hide an event that is still missing."""
+    query = (
+        "SELECT count(*) FROM outbox o WHERE NOT EXISTS "
+        "(SELECT 1 FROM audit_log a WHERE a.event_id = o.event_id)"
+    )
+    deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
+    while True:
         out = compose("exec", "-T", "db", "psql", "-U", "hms", "-d", database, "-At", "-c", query)
-        queued, recorded = (int(n) for n in out.stdout.strip().split("|"))
-        print(f"    audit backlog: {queued - recorded} of {queued} events", flush=True)
-        if recorded >= queued:
+        missing = int(out.stdout.strip())
+        print(f"    audit backlog: {missing} events", flush=True)
+        if missing == 0:
             return
-        time.sleep(5)
-    raise SystemExit(f"The audit worker did not catch up within {seconds} s")
+        if time.monotonic() >= deadline:
+            raise SystemExit(
+                f"{missing} outbox events still have no audit entry after "
+                f"{SETTLE_TIMEOUT_SECONDS:.0f} s. Check `docker compose logs audit-worker` "
+                "and the audit.all.dead queue."
+            )
+        time.sleep(SETTLE_POLL_SECONDS)
 
 
 def not_yet(version: str) -> Callable[[], NoReturn]:
@@ -126,18 +184,24 @@ GATEWAY_HEALTH = "http://127.0.0.1:8100/health"
 MONO = (Database("hms_mono", "hms"),)
 VERSIONS: dict[str, Version] = {
     "m-sync": Version(
-        "m-sync", MONO, migrate_in("monolith"), load_in("monolith"), ("monolith",), GATEWAY_HEALTH
+        "m-sync",
+        MONO,
+        migrate_in("m-sync", "monolith"),
+        load_in("monolith"),
+        ("monolith", "gateway"),
+        GATEWAY_HEALTH,
     ),
     # The importer's audit events go through the outbox here, so the worker has a backlog to
-    # clear after the import. Both services hold pooled connections to the recreated database.
+    # clear while and after the import runs.
     "m-async": Version(
         "m-async",
         MONO,
-        migrate_in("monolith-async"),
+        migrate_in("m-async", "monolith-async"),
         load_in("monolith-async"),
-        ("monolith-async", "audit-worker"),
+        ("monolith-async", "audit-worker", "gateway"),
         GATEWAY_HEALTH,
         lambda: wait_for_audit_to_catch_up("hms_mono"),
+        needs_broker=True,
     ),
     "ms": Version(
         "ms",
@@ -158,17 +222,31 @@ def main() -> int:
     parser.add_argument("--version", required=True, choices=sorted(VERSIONS))
     version = VERSIONS[parser.parse_args().version]
 
+    if not version.services:
+        not_yet(version.profile)()
+
+    print("--- stopping the application services", flush=True)
+    stop_app_services()
     for database in version.databases:
         print(f"--- recreating {database.name}", flush=True)
         recreate_database(database)
+    if version.needs_broker:
+        compose("--profile", version.profile, "up", "-d", "--wait", "rabbitmq")
+    if broker_is_running():
+        print("--- emptying the broker's queues", flush=True)
+        try:
+            purge_broker_queues()
+        except AMQPError as error:
+            if version.needs_broker:
+                raise
+            print(f"    skipped, the broker does not answer ({type(error).__name__})", flush=True)
     print("--- migrating", flush=True)
     version.migrate()
-    print("--- importing Synthea (about 2 minutes)", flush=True)
-    print(version.load(), flush=True)
-    # The application's pooled connections died with the dropped database.
-    if version.restart:
-        compose("restart", *version.restart)
+    print(f"--- starting {', '.join(version.services)}", flush=True)
+    compose("--profile", version.profile, "up", "-d", *version.services)
     wait_healthy(version.gateway_health)
+    print("--- importing Synthea (about 4 minutes)", flush=True)
+    print(version.load(), flush=True)
     if version.settle:
         print("--- waiting for the background audit to catch up", flush=True)
         version.settle()

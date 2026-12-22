@@ -12,9 +12,11 @@ the billing inbox are). For each message, in this order:
    A message that is out of attempts is rejected without requeue and the queue's
    dead-letter settings (see `topology`) move it to `<queue>.dead`.
 
-A database or connection failure is not the message's fault: `process` raises
-`StorageUnavailable` without using up attempts, `run_forever` closes the channel so the broker
-redelivers the message, logs a database outage and backs off before consuming again.
+A temporary failure is not the message's fault: an unreachable database, an exhausted
+connection pool, a busy audit chain or a schema that has not been migrated yet. For these
+`process` raises `StorageUnavailable` without using up attempts, `run_forever` closes the
+channel so the broker redelivers the message, logs it and backs off before consuming again.
+Nothing replays dead letters, so dead-lettering such a message would lose it.
 
 `process` does the work for one body and needs no broker; it returns False when the message
 must be dead-lettered. `run_forever` is the loop around it for a worker process started on
@@ -30,12 +32,15 @@ from collections.abc import Callable
 from typing import Any
 
 import pika
+import psycopg
 from pika.exceptions import AMQPError
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from hms.shared import event_codec, topology
 from hms.shared.db import Database
+from hms.shared.errors import ServiceUnavailableError
 from hms.shared.events import DomainEvent
 
 logger = logging.getLogger(__name__)
@@ -49,18 +54,28 @@ _UNDECODABLE = (event_codec.UnknownEventError, KeyError, TypeError, ValueError, 
 # nested thousands of levels deep makes the JSON parser raise
 
 
+# A migration that has not run yet: it will, and then the same message succeeds.
+_UNMIGRATED_SCHEMA = (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn)
+
+
 class StorageUnavailable(Exception):
     """The database failed, not the message: it must be redelivered, never dead-lettered.
 
     `process` raises it for connection-level failures (OperationalError, InterfaceError, an
-    invalidated connection). They do not count against `attempts`, because a message that
-    arrives during an outage is no more broken than one that arrives after it.
+    invalidated connection), an exhausted connection pool, ServiceUnavailableError (the audit
+    chain lock timed out) and a missing table or column. They do not count against
+    `attempts`, because a message that arrives during an outage is no more broken than one
+    that arrives after it.
     """
 
 
 def _is_infrastructure_failure(error: Exception) -> bool:
-    return isinstance(error, OperationalError | InterfaceError) or (
-        isinstance(error, DBAPIError) and error.connection_invalidated
+    if isinstance(
+        error, OperationalError | InterfaceError | PoolTimeoutError | ServiceUnavailableError
+    ):
+        return True
+    return isinstance(error, DBAPIError) and (
+        error.connection_invalidated or isinstance(error.orig, _UNMIGRATED_SCHEMA)
     )
 
 
@@ -141,7 +156,7 @@ class Consumer:
                 self._failures = 0
             except StorageUnavailable as error:
                 logger.error(
-                    "Queue %s: database outage, message left for redelivery (%s)",
+                    "Queue %s: database outage or busy, message left for redelivery (%s)",
                     self.queue.name,
                     error,
                 )

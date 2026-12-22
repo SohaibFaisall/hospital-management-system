@@ -48,5 +48,7 @@ The analysis is in [ADR-0011](../docs/adr/0011-commit-before-serialising-and-bou
 ## Docker stack
 
 `python loadtests/prepare_stack.py --version m-sync` recreates that version's databases, migrates and
-imports Synthea (1,000 patients, 821 practitioners). Add `--docker-stats` to `run_baseline.py` to record
+imports Synthea (1,000 patients, 821 practitioners). Build the images first (`docker compose --profile <version> up -d
+--build`). It stops every version's application services, empties the broker's queues and starts only the
+chosen version. Add `--docker-stats` to `run_baseline.py` to record
 each container's CPU and memory per step (`docker stats`).

@@ -8,14 +8,17 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from functools import partial
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pika
+import psycopg
 import pytest
 from sqlalchemy import event as sa_event
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from hms.main import create_event_bus  # noqa: F401  (importing hms.main registers every event)
 from hms.modules.admissions.events import PatientAdmitted
@@ -27,6 +30,7 @@ from hms.modules.patients.events import PatientRegistered
 from hms.shared import event_codec, topology
 from hms.shared.consumer import Consumer, StorageUnavailable
 from hms.shared.db import Database
+from hms.shared.errors import ServiceUnavailableError
 from hms.shared.events import DomainEvent, EventBus
 
 CLEARED = (
@@ -445,3 +449,73 @@ def test_a_pathologically_nested_body_is_dead_lettered_not_retried_forever(db):
     body = b'{"a":' * 200_000 + b"1" + b"}" * 200_000
 
     assert consumer.process(body) is False
+
+
+# --- Temporary failures are redelivered, never dead-lettered (no broker) -----------
+
+
+def programming_error(driver_error: Exception) -> ProgrammingError:
+    return ProgrammingError("SELECT 1", {}, driver_error)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ServiceUnavailableError("The audit log is busy"),
+        programming_error(psycopg.errors.UndefinedTable('relation "audit_log" does not exist')),
+        programming_error(psycopg.errors.UndefinedColumn("column recorded_at does not exist")),
+        PoolTimeoutError("QueuePool limit of size 2 overflow 0 reached"),
+    ],
+    ids=["chain-lock-timeout", "undefined-table", "undefined-column", "pool-timeout"],
+)
+def test_a_temporary_failure_leaves_the_message_for_redelivery(db, failure):
+    calls = []
+
+    def handler(event, session) -> None:
+        calls.append(event.event_id)
+        raise failure
+
+    consumer = consumer_for(db, handler)
+
+    with pytest.raises(StorageUnavailable):
+        consumer.process(event_codec.encode(registered()))
+
+    assert len(calls) == 1  # no attempts used up
+
+
+def test_any_other_programming_error_is_retried_then_dead_lettered(db):
+    calls = []
+
+    def handler(event, session) -> None:
+        calls.append(event.event_id)
+        raise programming_error(psycopg.errors.SyntaxError("syntax error"))
+
+    assert consumer_for(db, handler).process(event_codec.encode(registered())) is False
+
+    assert len(calls) == 3
+
+
+def test_a_busy_audit_chain_does_not_dead_letter_the_event(db, postgres_url):
+    if not postgres_url:
+        pytest.skip("the audit chain lock only exists on PostgreSQL")
+    consumer = consumer_for(db, partial(audit.record_event, lock_timeout_ms=200))
+    body = event_codec.encode(registered())
+
+    with db.engine.connect() as blocker, blocker.begin():
+        blocker.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": audit.AUDIT_CHAIN_LOCK_KEY})
+        with pytest.raises(StorageUnavailable):
+            consumer.process(body)
+
+    assert consumer.process(body) is True  # redelivered once the lock is free
+    assert count(db, AuditEntry) == 1
+
+
+def test_a_column_missing_from_the_schema_does_not_dead_letter_the_event(db, postgres_url):
+    if not postgres_url:
+        pytest.skip("needs PostgreSQL's error for a missing column")
+
+    def handler(event, session) -> None:
+        session.execute(text("SELECT no_such_column FROM audit_log"))
+
+    with pytest.raises(StorageUnavailable):
+        consumer_for(db, handler).process(event_codec.encode(registered()))

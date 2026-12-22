@@ -1,0 +1,133 @@
+"""`loadtests/prepare_stack.py`: the order in which a stack is reset, with Docker faked."""
+
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pika
+import pytest
+from pika.exceptions import AMQPConnectionError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loadtests"))
+
+import prepare_stack  # noqa: E402
+
+QUEUES = [
+    "audit.all",
+    "audit.all.dead",
+    "billing.admissions",
+    "billing.admissions.dead",
+    "hms.unrouted",
+]
+
+
+class FakeCompose:
+    """Records every `docker compose` call and answers the ones that are read."""
+
+    def __init__(self, *, broker_running: bool, unrecorded: int = 0) -> None:
+        self.broker_running = broker_running
+        self.unrecorded = unrecorded
+        self.calls: list[str] = []
+
+    def __call__(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        call = " ".join(args)
+        self.calls.append(call)
+        out = ""
+        if "ps --status running -q rabbitmq" in call:
+            out = "abc123\n" if self.broker_running else ""
+        elif "NOT EXISTS" in call:
+            out = f"{self.unrecorded}\n"
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    def index(self, fragment: str) -> int:
+        return next(i for i, call in enumerate(self.calls) if fragment in call)
+
+
+class FakeBroker:
+    """Stands in for pika.BlockingConnection; purges are logged with the compose calls."""
+
+    def __init__(self, fake: FakeCompose, *, reachable: bool = True) -> None:
+        self.fake = fake
+        self.reachable = reachable
+
+    def __call__(self, parameters):
+        if not self.reachable:
+            raise AMQPConnectionError("still booting")
+        connection = MagicMock()
+        connection.channel.return_value.queue_purge.side_effect = lambda name: (
+            self.fake.calls.append(f"purge {name}")
+        )
+        return connection
+
+
+def prepare(monkeypatch, version: str, fake: FakeCompose, *, reachable: bool = True) -> int:
+    monkeypatch.setattr(pika, "BlockingConnection", FakeBroker(fake, reachable=reachable))
+    monkeypatch.setattr(prepare_stack, "compose", fake)
+    monkeypatch.setattr(prepare_stack, "wait_healthy", lambda url: None)
+    monkeypatch.setattr(sys, "argv", ["prepare_stack.py", "--version", version])
+    return prepare_stack.main()
+
+
+def test_m_async_stops_the_apps_before_resetting_and_starts_them_after(monkeypatch):
+    fake = FakeCompose(broker_running=True)
+
+    assert prepare(monkeypatch, "m-async", fake) == 0
+
+    order = [
+        fake.index("stop monolith monolith-async audit-worker"),
+        fake.index("DROP DATABASE"),
+        fake.index("purge audit.all"),
+        fake.index("run --rm --no-deps -T monolith-async alembic upgrade head"),
+        fake.index("up -d monolith-async audit-worker gateway"),
+        fake.index("hms.tools.synthea_import"),
+        fake.index("NOT EXISTS"),
+    ]
+    assert order == sorted(order)
+    purged = [call.split()[-1] for call in fake.calls if call.startswith("purge ")]
+    assert purged == QUEUES  # only ours, and all of them
+
+
+def test_m_sync_works_without_a_broker(monkeypatch):
+    fake = FakeCompose(broker_running=False)
+
+    assert prepare(monkeypatch, "m-sync", fake) == 0
+
+    assert not [c for c in fake.calls if c.startswith("purge ") or "--wait rabbitmq" in c]
+    assert fake.index("stop monolith monolith-async audit-worker") < fake.index("DROP DATABASE")
+    assert fake.index("up -d monolith gateway") < fake.index("hms.tools.synthea_import")
+
+
+def test_m_sync_carries_on_when_the_broker_is_up_but_not_accepting_connections(monkeypatch):
+    fake = FakeCompose(broker_running=True)
+
+    assert prepare(monkeypatch, "m-sync", fake, reachable=False) == 0
+
+
+def test_m_async_does_not_carry_on_when_its_broker_cannot_be_emptied(monkeypatch):
+    fake = FakeCompose(broker_running=True)
+
+    with pytest.raises(AMQPConnectionError):
+        prepare(monkeypatch, "m-async", fake, reachable=False)
+
+    assert not [c for c in fake.calls if "alembic" in c]
+
+
+def test_m_async_fails_clearly_when_events_never_get_an_audit_entry(monkeypatch):
+    fake = FakeCompose(broker_running=True, unrecorded=3)
+    monkeypatch.setattr(prepare_stack, "SETTLE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(prepare_stack, "SETTLE_POLL_SECONDS", 0.01)
+
+    with pytest.raises(SystemExit) as failed:
+        prepare(monkeypatch, "m-async", fake)
+
+    assert "3 outbox events still have no audit entry" in str(failed.value)
+
+
+def test_a_version_that_is_not_wired_up_touches_nothing(monkeypatch):
+    fake = FakeCompose(broker_running=True)
+
+    with pytest.raises(SystemExit):
+        prepare(monkeypatch, "ms", fake)
+
+    assert fake.calls == []
