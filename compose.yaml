@@ -150,11 +150,13 @@ services:
       - "127.0.0.1:5672:5672"
       - "127.0.0.1:15672:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Just "is the AMQP port open". Not rabbitmq-diagnostics: it boots a second Erlang VM
+      # inside the broker's 0.3 CPU on every probe, which throttled the broker itself.
+      test: ["CMD", "nc", "-z", "127.0.0.1", "5672"]
       interval: 5s
-      timeout: 10s
-      retries: 20
-      start_period: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 300s  # a cold start on 0.3 CPU takes minutes; success ends it early
     deploy:
       resources:
         limits: {cpus: "0.3", memory: 384M}
