@@ -13,10 +13,15 @@ until Billing has handled every admission event): the drain. A drain that runs o
 is reported, and the percentiles are marked incomplete.
 
 Invoice lag is measured from the host: a probe with its own ward, bed and patient admits and
-discharges them every `PROBE_INTERVAL_SECONDS` while Locust's traffic runs, and times from
-the discharge response until a billing account query shows the invoice. The first query is
-sent at once and then one every `POLL_SECONDS`, on a monotonic clock, so a value is high by
-at most one poll interval and one query. The probe adds load of its own, which is reported.
+discharges them on a fixed schedule, one slot every `PROBE_INTERVAL_SECONDS` while Locust's
+traffic runs, whether or not earlier invoices have arrived: waiting for each would sample slow
+periods less often than fast ones. A second thread follows every discharge still waiting with
+one billing account query every `POLL_SECONDS` (none while nothing waits), and times from
+the discharge response until the query shows that admission's invoice, on a monotonic clock:
+a value is high by at most one poll interval and one query. Every discharge ends as a sample
+or a timeout, and every other attempt as a failure. A slot that passes while the system is
+still busy with the one before is missed, and a step with a missed slot is incomplete. The
+probe adds load of its own, more the longer invoices take; its measured rate is reported.
 
 Percentiles are nearest-rank: the pN of n samples is the ceil(n * N / 100)th smallest, so
 every value reported was observed. Of one sample all are that sample; of none there are none.
@@ -42,6 +47,10 @@ from hms.shared import topology
 
 PROBE_INTERVAL_SECONDS = 2.0
 POLL_SECONDS = 0.1
+IDLE_SECONDS = 0.02  # how soon the poller sees a new discharge when none was waiting
+ACCOUNTS_LIMIT = 100  # newest first: more than can be waiting within the timeout
+# A slot that fell due less than this before the end of the traffic was seen is not expected.
+SLOT_GRACE_SECONDS = 0.25
 INVOICE_TIMEOUT_SECONDS = 30.0
 REQUEST_TIMEOUT_SECONDS = 10.0
 DRAIN_TIMEOUT_SECONDS = 600.0
@@ -150,6 +159,7 @@ class Drain:
     unaudited: int | None  # None: the databases could never be read
     unbilled: int | None
     errors: int
+    stale: bool = False  # the last polls failed: the counts are from before
 
     @property
     def complete(self) -> bool:
@@ -173,13 +183,16 @@ def wait_for_drain(
     first_at = 0.0
     last: State | None = None
     errors = 0
+    stale = False
     while True:
         try:
             last = poll()
         except (psycopg.Error, OSError):
             errors += 1
+            stale = True
             first = None
         else:
+            stale = False
             if not last.clear:
                 first = None
             elif first is None or (first.events, first.audit_max) != (last.events, last.audit_max):
@@ -192,6 +205,7 @@ def wait_for_drain(
                 last.unaudited if last else None,
                 last.unbilled if last else None,
                 errors,
+                stale,
             )
         sleep(interval)
 
@@ -213,6 +227,7 @@ def audit_lag_result(samples: list[float], drain: Drain) -> dict[str, Any]:
         "missing_billing": drain.unbilled,
         "complete": drain.complete,
         "drain_seconds": drain.seconds,
+        **({"missing_stale": True} if drain.stale else {}),
         **seconds_percentiles(samples),
     }
 
@@ -234,8 +249,16 @@ def gateway_api(client: httpx.Client) -> Api:
     return send
 
 
+def start_thread(target: Callable[[], None]) -> Callable[[], None]:
+    """Start `target` in a thread and return the call that waits for it."""
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread.join
+
+
 class InvoiceProbe:
-    """Admits and discharges one patient of its own, in its own ward, again and again."""
+    """Admits and discharges one patient of its own, in its own ward, on a fixed schedule,
+    while a second thread waits for the invoices."""
 
     def __init__(
         self,
@@ -246,18 +269,23 @@ class InvoiceProbe:
         timeout: float = INVOICE_TIMEOUT_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Any] = time.sleep,
+        spawn: Callable[[Callable[[], None]], Callable[[], None]] = start_thread,
     ) -> None:
         self.api = api
         self.interval, self.poll, self.timeout = interval, poll, timeout
-        self.clock, self.sleep = clock, sleep
+        self.clock, self.sleep, self.spawn = clock, sleep, spawn
         self.bed_id = self.patient_id = ""
         self._dirty = False  # the last cycle may have left the patient admitted or the bed used
+        self._lock = threading.Lock()  # for what both threads touch
         self.reset()
 
     def reset(self) -> None:
         """Start counting afresh, for the next step."""
         self.lags: list[float] = []
         self.counts: Counter[str] = Counter()
+        self._pending: dict[str, float] = {}  # admission: when its discharge was answered
+        self._discharging = False
+        self._stopped_at: float | None = None
         self._first: float | None = None
         self._last = 0.0
 
@@ -282,8 +310,31 @@ class InvoiceProbe:
         )["id"]  # fmt: skip
         self.reset()
 
-    def cycle(self) -> None:
-        self._first = self.clock() if self._first is None else self._first
+    def run(self, traffic: Callable[[], bool], stop: Callable[[], bool]) -> None:
+        """A slot every `interval` seconds from when `traffic()` until `stop()`, then wait
+        for the invoices still pending, each up to its own timeout."""
+        while not traffic():
+            if stop():
+                return
+            self.sleep(0.2)
+        start = self._first = self.clock()
+        self._discharging = True
+        join = self.spawn(lambda: self._poll_loop(stop))
+        try:
+            self._discharge_loop(start, stop)
+        finally:
+            self._discharging = False
+            join()
+            self._last = self.clock()
+            with self._lock:  # only if the poller died
+                self.counts["failed"] += len(self._pending)
+                self._pending.clear()
+            if self._stopped_at is not None:
+                due = self._stopped_at - SLOT_GRACE_SECONDS - start
+                self.counts["slots"] = max(self.counts["attempts"], math.ceil(due / self.interval))
+
+    def discharge(self) -> None:
+        """Admit and discharge the patient, leave the invoice to the poller, clean the bed."""
         self.counts["attempts"] += 1
         try:
             if self._dirty:
@@ -302,69 +353,102 @@ class InvoiceProbe:
                 "doctor", "POST", f"/admissions/{stay}/discharge", 200,
                 json={"disposition": "home"},
             )  # fmt: skip
-            lag = self._await_invoice(stay, self.clock())
-            if lag is None:
-                self.counts["timed_out"] += 1
-            else:
-                self.lags.append(lag)
-            self._clean_bed()
         except (ProbeFailed, httpx.HTTPError, ValueError, KeyError):
             self.counts["failed"] += 1
-        finally:
-            self._last = self.clock()
+            return
+        with self._lock:
+            self._pending[stay] = self.clock()
+            self.counts["discharges"] += 1
+        self._clean_bed()
 
-    def run(self, traffic: Callable[[], bool], stop: Callable[[], bool]) -> None:
-        """A cycle every `interval` seconds while `traffic()`, until `stop()`."""
-        while not stop():
-            if not traffic():
-                self.sleep(0.2)
-                continue
-            due = self.clock() + self.interval
-            self.cycle()
-            while self.clock() < due and not stop():
-                self.sleep(min(0.2, due - self.clock()))
+    def poll_once(self) -> None:
+        """One query for every pending invoice; time those found, give up on the old."""
+        invoiced: set[str] = set()
+        try:
+            accounts = self._send(
+                "billing", "GET", "/billing/accounts", 200,
+                params={"patient_id": self.patient_id, "limit": ACCOUNTS_LIMIT},
+            )  # fmt: skip
+            # "paid": a simulated billing clerk may have settled it already.
+            invoiced = {a["admission_id"] for a in accounts if a["status"] in ("invoiced", "paid")}
+        except (ProbeFailed, httpx.HTTPError, ValueError, KeyError, TypeError):
+            self.counts["poll_errors"] += 1
+        now = self.clock()
+        with self._lock:
+            for stay, discharged in list(self._pending.items()):
+                if stay in invoiced:
+                    self.lags.append(now - discharged)
+                elif now - discharged >= self.timeout:
+                    self.counts["timed_out"] += 1
+                else:
+                    continue
+                del self._pending[stay]
 
     def result(self) -> dict[str, Any]:
         counts = self.counts
         active = self._last - self._first if self._first is not None else 0.0
+        missed = max(counts["slots"] - counts["attempts"], 0)
         return {
+            "slots": counts["slots"],
             "attempts": counts["attempts"],
+            "discharges": counts["discharges"],
+            "missed": missed,
             "ok": len(self.lags),
             "failed": counts["failed"],
             "timed_out": counts["timed_out"],
             "cleanup_needed": counts["cleanup_needed"],
             "poll_errors": counts["poll_errors"],
-            "complete": bool(self.lags) and not counts["failed"] and not counts["timed_out"],
+            "complete": bool(self.lags) and not (missed or counts["failed"] or counts["timed_out"]),
             "requests": counts["requests"],
             "requests_per_s": round(counts["requests"] / max(active, self.interval), 2),
+            "interval_s": self.interval,
             "poll_interval_s": self.poll,
             "timeout_s": self.timeout,
             **seconds_percentiles(self.lags),
         }
 
+    def _stopping(self, stop: Callable[[], bool]) -> bool:
+        """Whether the traffic has ended; notes when that was first seen, by either thread."""
+        if self._stopped_at is None and stop():
+            self._stopped_at = self.clock()
+        return self._stopped_at is not None
+
+    def _discharge_loop(self, start: float, stop: Callable[[], bool]) -> None:
+        slot = 0
+        while not self._stopping(stop):
+            due = start + slot * self.interval
+            wait = due - self.clock()
+            if wait > 1e-6:
+                self.sleep(min(0.2, wait))
+                continue
+            if -wait < self.interval:  # else the whole slot has passed: it is missed
+                self.discharge()
+            slot += 1
+
+    def _poll_loop(self, stop: Callable[[], bool]) -> None:
+        while True:
+            self._stopping(stop)
+            discharging = self._discharging  # read before the pending, which it adds to
+            with self._lock:
+                waiting = bool(self._pending)
+            if waiting:
+                self.poll_once()
+                self.sleep(self.poll)
+            elif discharging:
+                self.sleep(IDLE_SECONDS)
+            else:
+                return
+
     def _send(self, role: str, method: str, path: str, expected: int, **kwargs: Any) -> Any:
-        self.counts["requests"] += 1
+        self._count_request()
         response = self.api(role, method, path, **kwargs)
         if response.status_code != expected:
             raise ProbeFailed(f"{method} {path} gave {response.status_code}")
         return response.json()
 
-    def _await_invoice(self, stay: str, discharged: float) -> float | None:
-        while True:
-            try:
-                accounts = self._send(
-                    "billing", "GET", "/billing/accounts", 200,
-                    params={"patient_id": self.patient_id, "limit": 1},  # newest first
-                )  # fmt: skip
-                newest = accounts[0] if accounts else {}
-                # "paid": a simulated billing clerk may have settled it already.
-                if newest.get("admission_id") == stay and newest["status"] in ("invoiced", "paid"):
-                    return self.clock() - discharged
-            except (ProbeFailed, httpx.HTTPError, ValueError):
-                self.counts["poll_errors"] += 1
-            if self.clock() - discharged >= self.timeout:
-                return None
-            self.sleep(self.poll)
+    def _count_request(self) -> None:
+        with self._lock:
+            self.counts["requests"] += 1
 
     def _clean_bed(self) -> None:
         try:
@@ -386,7 +470,7 @@ class InvoiceProbe:
                 json={"reason": "Invoice lag probe clean-up"},
             )  # fmt: skip
         # Refused if the bed is already available, which is fine.
-        self.counts["requests"] += 1
+        self._count_request()
         self.api("nurse", "POST", f"/beds/{self.bed_id}/status", json={"status": "available"})
 
 
@@ -432,11 +516,12 @@ class LagMeasurement:
     def finish(self) -> dict[str, Any]:
         end = self.db.now()
         self._stop.set()
-        # A cycle in progress ends by itself: every wait in it has a limit.
+        # Drained first: the probe's wait for its last invoices must not count as drain time.
+        drain = self.drain(end)
+        # The probe ends by itself: every wait in it has a limit.
         self._thread.join(timeout=INVOICE_TIMEOUT_SECONDS + 10 * REQUEST_TIMEOUT_SECONDS)
         if self._thread.is_alive():
             raise stack.StackError("The invoice probe did not stop")
-        drain = self.drain(end)
         output = stack.psql(self.databases.audit, audit_lag_sql(self._start, end))
         samples = [float(line) for line in output.split()]
         return {
@@ -476,8 +561,9 @@ def summary_lines(steps: list[dict[str, Any]]) -> list[str]:
     for s in measured:
         a = s["audit_lag"]
         drain = a["drain_seconds"]
+        missing = f"{a['missing']} (may be out of date)" if a.get("missing_stale") else a["missing"]
         lines.append(
-            f"| {s['users']} | {a['events']} | {a['missing']} | {_complete(a['complete'])} | "
+            f"| {s['users']} | {a['events']} | {missing} | {_complete(a['complete'])} | "
             f"{_number(a.get('p50_s'))} | {_number(a.get('p95_s'))} | {_number(a.get('max_s'))} | "
             f"{'not drained' if drain is None else f'{drain:.1f}'} |"
         )
@@ -492,25 +578,29 @@ def summary_lines(steps: list[dict[str, Any]]) -> list[str]:
         "",
         "## Invoice lag (discharge response to invoice, timed on the host)",
         "",
-        "| Staff | Probes | OK | Failed | Timed out | Percentiles | p50 s | p95 s | max s "
-        "| Probe req/s |",
-        "|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|",
+        "| Staff | Slots | Discharges | OK | Failed | Timed out | Percentiles "
+        "| p50 s | p95 s | max s | Probe req/s |",
+        "|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|",
     ]
     for s in measured:
         i = s["invoice_lag"]
         lines.append(
-            f"| {s['users']} | {i['attempts']} | {i['ok']} | {i['failed']} | {i['timed_out']} | "
-            f"{_complete(i['complete'])} | {_number(i.get('p50_s'))} | {_number(i.get('p95_s'))} "
-            f"| {_number(i.get('max_s'))} | {i['requests_per_s']} |"
+            f"| {s['users']} | {i['slots']} | {i['discharges']} | {i['ok']} | {i['failed']} | "
+            f"{i['timed_out']} | {_complete(i['complete'])} | {_number(i.get('p50_s'))} | "
+            f"{_number(i.get('p95_s'))} | {_number(i.get('max_s'))} | {i['requests_per_s']} |"
         )
     lines += [
         "",
-        f"One probe patient is admitted and discharged every {PROBE_INTERVAL_SECONDS:g} s while "
-        "Locust sends traffic. Its requests are load on top of the simulated staff (column "
-        "above), its events are among the audit entries, and they are not in Locust's numbers. "
-        f"The invoice is polled every {first['poll_interval_s']} s (first at once), so a value "
-        "is high by up to one interval and one request. A probe times out after "
-        f"{first['timeout_s']:.0f} s. Failed and timed-out probes are not in the percentiles, "
-        "which are then marked incomplete.",
+        f"One probe patient is admitted and discharged on a fixed schedule, one slot every "
+        f"{PROBE_INTERVAL_SECONDS:g} s while Locust sends traffic, whether or not earlier "
+        "invoices have arrived. A slot passed over because the system was still busy with the "
+        "one before has no discharge, and marks the step incomplete, as do failures and "
+        f"timeouts (after {first['timeout_s']:.0f} s), which are not in the percentiles. One "
+        f"query every {first['poll_interval_s']} s follows all pending invoices, so a value is "
+        "high by up to one interval and one request. The probe's requests are load on top of "
+        "the simulated staff and are not in Locust's numbers; its events are among the audit "
+        "entries. It queries only while an invoice is pending, so a version whose invoices "
+        "take longer receives more of them: the column above is each step's measured rate. "
+        "Invoices still pending when the traffic ends are waited for, under less load.",
     ]
     return lines

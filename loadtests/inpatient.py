@@ -4,12 +4,16 @@ On the healthy path: admit, discharge, clean the bed, and both go back to their 
 the system fails, neither pool may run dry (or later failures would never be seen), and a
 patient who may still be admitted must not be admitted again:
 
-- admission refused (502, 503): nothing was saved, so both go back;
+- admission refused by the service (503): nothing was saved, so both go back;
+- admission answered by the gateway with 502: both go back, but the service may have saved
+  it before the connection broke, so the patient is checked before being admitted again;
 - admission answered by nothing (0) or by the gateway giving up (504): it may have been
-  saved, so ask. Saved: carry the stay on. Not saved: both go back. No answer to that
-  either: both go back, and the patient is checked before being admitted again;
-- discharge failed: the patient is still admitted, so bed and patient are held, and a later
-  task finishes the stay;
+  saved, so ask. Saved: carry the stay on. Otherwise both go back, and the patient is checked
+  before being admitted again: "not found" does not rule out a commit still to come;
+- a checked patient who turns out to be admitted: that stay is ended instead, with its own
+  bed, and the bed just taken goes back;
+- discharge failed: the patient is still admitted, so the stay's bed and the patient are held,
+  and a later task finishes the stay;
 - anything else refused: the bed is not used again.
 
 Takes Locust's client, but imports nothing of Locust.
@@ -19,7 +23,8 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-REFUSED = (502, 503)
+REFUSED = 503  # the service's own refusal
+BAD_GATEWAY = 502
 LOST = (0, 504)  # no response: the request may have been carried out
 
 
@@ -40,7 +45,7 @@ def inpatient_stay(
 
     def give_back() -> None:
         patients.append(patient_id)
-        beds.append(bed_id)
+        _return_bed(beds, bed_id)
 
     if patient_id in doubtful:
         stays = _admitted(client, header, patient_id)
@@ -50,11 +55,13 @@ def inpatient_stay(
         doubtful.discard(patient_id)
         if stays:  # the admission that got no answer was saved: end it instead
             stay_id, stay_bed = stays[0]["id"], stays[0]["current_bed_id"]
-            if _discharge(client, header, stay_id):
-                _clean(client, header, stay_bed)
-                give_back()
-            else:
-                held.append((bed_id, stay_id, patient_id))
+            _return_bed(beds, bed_id)  # never used
+            if not _discharge(client, header, stay_id):
+                held.append((stay_bed, stay_id, patient_id))
+                return
+            patients.append(patient_id)
+            if _clean(client, header, stay_bed):
+                _return_bed(beds, stay_bed)
             return
 
     admitted = client.post(
@@ -65,14 +72,15 @@ def inpatient_stay(
     )
     if admitted.ok:
         stay_id = admitted.json()["id"]
-    elif admitted.status_code in REFUSED:
+    elif admitted.status_code in (REFUSED, BAD_GATEWAY):
+        if admitted.status_code == BAD_GATEWAY:
+            doubtful.add(patient_id)
         give_back()
         return
     elif admitted.status_code in LOST:
         stays = _admitted(client, header, patient_id)
-        if stays is None:
-            doubtful.add(patient_id)
         if not stays:
+            doubtful.add(patient_id)
             give_back()
             return
         stay_id = stays[0]["id"]
@@ -86,7 +94,7 @@ def inpatient_stay(
     released = _clean(client, header, bed_id)
     patients.append(patient_id)
     if released:
-        beds.append(bed_id)
+        _return_bed(beds, bed_id)
 
 
 def _finish_held(client, header, beds, patients, held) -> None:
@@ -98,6 +106,11 @@ def _finish_held(client, header, beds, patients, held) -> None:
         return
     patients.append(patient_id)
     if _clean(client, header, bed_id):
+        _return_bed(beds, bed_id)
+
+
+def _return_bed(beds: deque[str], bed_id: str) -> None:
+    if bed_id not in beds:  # one bed, one place in the pool
         beds.append(bed_id)
 
 

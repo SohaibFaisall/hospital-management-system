@@ -368,12 +368,7 @@ def main() -> int:
     }
     if args.version:
         meta |= stack.stack_info(args.version)
-        if not meta["image_is_current_build"] or not meta["clean_tree"]:
-            print(
-                "WARNING: the images are not the current `hms:dev` build, or the working tree "
-                "has uncommitted changes. These results are not those of a commit.",
-                flush=True,
-            )
+        stack.warn_if_not_a_commit(meta)
     lag = None
     if args.lag_probe:
         meta["lag_probe"] = True

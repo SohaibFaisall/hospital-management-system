@@ -1,6 +1,9 @@
 """The fault-isolation runner's phases, report and safety rules, without a running stack."""
 
+import argparse
 import json
+import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -92,6 +95,8 @@ def result(**changes):
         "drained_under_load": True,
         "final_drain": fault_test.lag_probe.Drain(1.0, 0, 0, 0),
         "published": 100,
+        "audit_rows": 100,
+        "locust_discharges": 10,
         "lost": {},
         "unexpected_audit_entries": 0,
         "discharged": 10,
@@ -122,6 +127,18 @@ def test_nothing_lost_passes():
         ({"dead_letters": None}, "dead-letter queues could not be read"),
         ({"final_drain": fault_test.lag_probe.Drain(None, 5, 0, 0)}, "did not drain"),
         ({"other_problems": ["patients did not come back"]}, "patients did not come back"),
+        (
+            {"published": 0, "audit_rows": 0, "chain": {"valid": True, "entries_checked": 0}},
+            "no events",
+        ),
+        ({"discharged": 0, "locust_discharges": 0}, "no discharged admission"),
+        ({"unexpected_audit_entries": 500}, "500 audit entries have no outbox event"),
+        ({"chain": {"valid": True, "entries_checked": 99}}, "checked 99 entries, not the 100"),
+        ({"discharged": 9}, "9 discharged admissions, fewer than the 10"),
+        (
+            {"final_drain": fault_test.lag_probe.Drain(None, 5, 0, 3, stale=True)},
+            "may be out of date",
+        ),
     ],
 )
 def test_any_loss_or_unfinished_check_fails_and_is_told_first(changes, told):
@@ -183,30 +200,190 @@ def test_nothing_else_may_be_stopped(version, service):
 
 @pytest.mark.parametrize("error", [RuntimeError("a check failed"), KeyboardInterrupt()])
 def test_the_stopped_service_is_started_again_whatever_happens(monkeypatch, error):
-    calls = []
-    monkeypatch.setattr(fault_test.stack, "compose", lambda *args: calls.append(args) or "")
-    monkeypatch.setattr(fault_test.stack, "running_services", lambda: set())
+    docker = fake_docker(monkeypatch)
 
     with pytest.raises(type(error)), fault_test.stopped("ms", "patients", {}):
         raise error
 
-    assert [args[-2:] for args in calls] == [("stop", "patients"), ("start", "patients")]
+    assert docker.calls == ["stop", "start"]
+    assert docker.running
 
 
 def test_a_stop_that_fails_still_starts_the_service_again(monkeypatch):
-    calls = []
-
-    def compose(*args):
-        calls.append(args[-2])
-        if args[-2] == "stop":
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(fault_test.stack, "compose", compose)
+    docker = fake_docker(monkeypatch, stop_raises=KeyboardInterrupt())
 
     with pytest.raises(KeyboardInterrupt), fault_test.stopped("ms", "patients", {}):
         pytest.fail("the block must not run")
 
-    assert calls == ["stop", "start"]
+    assert docker.calls == ["stop", "stop", "start"]
+    assert docker.running
+
+
+class FakeDocker:
+    """One service. A `stop` that raises has already sent SIGTERM: the container goes on
+    shutting down, a `start` meanwhile does nothing, and only a `stop` waits for the end."""
+
+    def __init__(self, stop_raises=None, failing_starts=0):
+        self.state, self.calls = "running", []
+        self.stop_raises, self.failing_starts = stop_raises, failing_starts
+
+    @property
+    def running(self):
+        return self.state == "running"
+
+    def compose(self, *args):
+        verb = args[-2]
+        self.calls.append(verb)
+        if verb == "stop":
+            if self.stop_raises is not None:
+                error, self.stop_raises, self.state = self.stop_raises, None, "stopping"
+                raise error
+            self.state = "exited"
+        elif self.failing_starts:
+            self.failing_starts -= 1
+            raise fault_test.stack.StackError("start failed")
+        elif self.state == "stopping":
+            self.state = "exited"  # too late: it was on its way down
+        else:
+            self.state = "running"
+        return ""
+
+    def running_services(self):
+        return {"patients"} if self.running else set()
+
+
+def fake_docker(monkeypatch, **behaviour):
+    docker = FakeDocker(**behaviour)
+    monkeypatch.setattr(fault_test.stack, "compose", docker.compose)
+    monkeypatch.setattr(fault_test.stack, "running_services", docker.running_services)
+    monkeypatch.setattr(fault_test.time, "sleep", lambda seconds: None)
+    return docker
+
+
+@pytest.mark.parametrize(
+    "error", [KeyboardInterrupt(), fault_test.stack.StackError("docker compose timed out")]
+)
+def test_an_interrupted_or_timed_out_stop_still_leaves_the_service_running(monkeypatch, error):
+    docker = fake_docker(monkeypatch, stop_raises=error)
+
+    with pytest.raises(type(error)), fault_test.stopped("ms", "patients", {}):
+        pytest.fail("the block must not run")
+
+    assert docker.running
+
+
+def test_a_start_that_fails_is_tried_again(monkeypatch):
+    docker = fake_docker(monkeypatch, failing_starts=2)
+    marks = {}
+
+    with fault_test.stopped("ms", "patients", marks):
+        pass
+
+    assert docker.calls == ["stop", "start", "start", "start"]
+    assert docker.running
+
+
+def test_a_service_that_cannot_be_started_is_told_with_the_command(monkeypatch, capsys):
+    fake_docker(monkeypatch, failing_starts=100)
+
+    with (
+        pytest.raises(fault_test.stack.StackError, match="not running"),
+        fault_test.stopped("ms", "patients", {}),
+    ):
+        pass
+
+    assert "docker compose --profile ms start patients" in capsys.readouterr().err
+
+
+def test_no_interrupt_reaches_the_restart(monkeypatch):
+    docker = fake_docker(monkeypatch)
+    names = [n for n in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, n)]
+    before = [signal.getsignal(getattr(signal, n)) for n in names]
+    during = []
+
+    def compose(*args):
+        if args[-2] == "start":
+            during.extend(signal.getsignal(getattr(signal, n)) for n in names)
+        return docker.compose(*args)
+
+    monkeypatch.setattr(fault_test.stack, "compose", compose)
+
+    with fault_test.stopped("ms", "patients", {}):
+        pass
+
+    assert during == [signal.SIG_IGN] * len(names)
+    assert [signal.getsignal(getattr(signal, n)) for n in names] == before
+
+
+def test_the_start_is_timed_as_it_is_issued(monkeypatch):
+    docker = fake_docker(monkeypatch)
+    now = [100.0]
+    monkeypatch.setattr(fault_test.time, "time", lambda: now[0])
+    issued = {}
+
+    def compose(*args):
+        issued[args[-2]] = now[0]
+        now[0] += 3
+        return docker.compose(*args)
+
+    monkeypatch.setattr(fault_test.stack, "compose", compose)
+    marks = {}
+
+    with fault_test.stopped("ms", "patients", marks):
+        now[0] += 60
+
+    assert marks == {"stop_issued": 100.0, "stopped": 103.0, "start_issued": 163.0}
+    assert issued["start"] == marks["start_issued"]
+
+
+def test_the_report_says_what_a_504_is():
+    assert "504" in fault_test.build_report(result()).split("## Failures by status code")[1][:300]
+
+
+def test_successful_discharges_are_counted_from_the_log():
+    requests = fault_test.parse_requests(
+        [
+            "start,response_time_ms,method,name,status,failed",
+            "1,1,POST,POST /admissions/{id}/discharge,200,0",
+            "2,1,POST,POST /admissions/{id}/discharge,503,1",
+            "3,1,POST,POST /admissions,201,0",
+        ]
+    )
+
+    assert fault_test.successful_discharges(requests) == 1
+
+
+def test_a_run_on_a_stale_image_or_uncommitted_changes_is_warned_about(monkeypatch, capsys):
+    class Stop(Exception):
+        pass
+
+    def stop(*args):
+        raise Stop
+
+    info = {"image_is_current_build": False, "clean_tree": True}
+    monkeypatch.setattr(fault_test.stack, "stack_info", lambda version: info)
+    monkeypatch.setattr(fault_test, "Monitor", stop)
+    args = argparse.Namespace(host="http://x", version="ms", service="patients", users=1)
+
+    with pytest.raises(Stop):
+        fault_test.run(args, Path("unused"))
+
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_a_compose_call_that_hangs_ends_with_a_clear_error(monkeypatch):
+    seen = {}
+
+    def hang(*args, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(fault_test.stack.subprocess, "run", hang)
+
+    with pytest.raises(fault_test.stack.StackError, match="did not finish within"):
+        fault_test.stack.compose("stop", "patients")
+
+    assert seen["timeout"] > 30  # longer than the stop grace period
 
 
 def test_lost_events_are_found_by_id_not_by_count():

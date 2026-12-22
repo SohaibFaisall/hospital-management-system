@@ -73,7 +73,10 @@ summary):
 - **audit lag**, `recorded_at - occurred_at` of every audit entry of the step, read only once
   every event written during the step has its entry (the next step waits for that);
 - **invoice lag**, from a discharge response to the invoice, timed by a probe patient who is
-  admitted and discharged every 2 s. The probe is extra load, the same for every version.
+  admitted and discharged on a fixed schedule, one slot every 2 s, whether or not earlier
+  invoices have arrived. A step with a slot the system was too busy to take is marked
+  incomplete. The probe is extra load, and not the same for every version: it polls while an
+  invoice is pending, so slower invoices mean more requests. Each step's rate is reported.
 
 The fault test stops one service for a minute under 50 staff, starts it again and checks that
 nothing was lost:

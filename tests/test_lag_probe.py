@@ -1,6 +1,7 @@
 """The audit and invoice lag measurements, without a running stack."""
 
 import sys
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -207,18 +208,78 @@ def test_a_step_without_audit_entries_has_no_percentiles():
     assert not {"p50_s", "p95_s", "max_s"} & set(result)
 
 
-class FakeHospital:
-    """Answers the invoice probe's requests; an invoice appears `polls` polls after discharge."""
+class VirtualTime:
+    """A clock for several threads: it moves on only when every one of them is waiting."""
 
-    def __init__(self, time, polls=2, refuse=None, hang=None):
-        self.time, self.polls, self.refuse, self.hang = time, polls, refuse, hang
-        self.calls, self.admissions, self.left = [], 0, 0
+    def __init__(self):
+        self.now = 0.0
+        self._changed = threading.Condition()
+        self._running = 1  # the test's own thread
+        self._waiting = []  # [wake at, woken]
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        with self._changed:
+            entry = [self.now + max(seconds, 0.0), False]
+            self._waiting.append(entry)
+            self._running -= 1
+            self._advance()
+            assert self._changed.wait_for(lambda: entry[1], timeout=10), "the clock stuck"
+
+    def spawn(self, target):
+        def body():
+            try:
+                target()
+            finally:
+                with self._changed:
+                    self._running -= 1
+                    self._advance()
+
+        with self._changed:
+            self._running += 1
+        thread = threading.Thread(target=body, daemon=True)
+        thread.start()
+
+        def join():
+            with self._changed:
+                self._running -= 1
+                self._advance()
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+            with self._changed:
+                self._running += 1
+
+        return join
+
+    def _advance(self):
+        if self._running or not self._waiting:
+            return
+        self.now = max(self.now, min(at for at, _ in self._waiting))
+        for entry in [e for e in self._waiting if e[0] <= self.now]:
+            entry[1] = True
+            self._waiting.remove(entry)
+            self._running += 1
+        self._changed.notify_all()
+
+
+class FakeHospital:
+    """Answers the invoice probe's requests, each taking 10 ms. The invoice of the n-th
+    discharge (from 0) exists `lag(n)` seconds after the discharge was answered."""
+
+    def __init__(self, time, lag=lambda n: 0.5, refuse=None, hang=None, slow=None):
+        self.time, self.lag, self.refuse, self.hang = time, lag, refuse, hang
+        self.slow = dict(slow or {})  # path ending: seconds, the first time only
+        self.calls, self.limits, self.admissions, self.invoice_at = [], [], 0, {}
 
     def __call__(self, role, method, path, **kwargs):
         self.calls.append((role, method, path))
-        self.time.now += 0.01
+        self.time.sleep(0.01)
+        for ending in [e for e in self.slow if path.endswith(e)]:
+            self.time.sleep(self.slow.pop(ending))
         if self.hang and path.startswith(self.hang):
-            self.time.now += 10
+            self.time.sleep(10)
             raise httpx.ReadTimeout("hung")
         if self.refuse == (method, path.split("/")[1]):
             return httpx.Response(503, json={})
@@ -232,57 +293,141 @@ class FakeHospital:
             self.admissions += 1
             return httpx.Response(201, json={"id": f"stay-{self.admissions}"})
         if method == "GET" and path == "/billing/accounts":
-            self.left -= 1
-            stay = self.admissions if self.left <= 0 else self.admissions - 1
-            return httpx.Response(200, json=[{"admission_id": f"stay-{stay}", "status": "paid"}])
+            limit = kwargs["params"]["limit"]
+            self.limits.append(limit)
+            newest_first = [
+                {"admission_id": stay, "status": "paid" if self.time.now >= at else "open"}
+                for stay, at in reversed(self.invoice_at.items())
+            ]
+            return httpx.Response(200, json=newest_first[:limit])
         if path.endswith("/discharge"):
-            self.left = self.polls
+            number = len(self.invoice_at)
+            self.invoice_at[path.split("/")[2]] = self.time.now + self.lag(number)
         if method == "GET" and path == "/admissions":
             return httpx.Response(200, json=[{"id": "left-over"}])
         return httpx.Response(200, json={})
 
 
 def probe(hospital, time, **options):
-    made = lag_probe.InvoiceProbe(hospital, clock=time.clock, sleep=time.sleep, **options)
+    made = lag_probe.InvoiceProbe(
+        hospital, clock=time.clock, sleep=time.sleep, spawn=time.spawn, **options
+    )
     made.prepare()
     return made
 
 
+def run_for(made, time, seconds):
+    start = time.now
+    made.run(traffic=lambda: True, stop=lambda: time.now >= start + seconds)
+    return made.result()
+
+
+def counts(result):
+    return tuple(result[k] for k in ("slots", "discharges", "ok", "timed_out", "failed"))
+
+
 def test_the_invoice_probe_times_from_the_discharge_response_to_the_invoice():
-    time = FakeTime()
-    hospital = FakeHospital(time, polls=3)
-    made = probe(hospital, time, poll=0.1)
+    time = VirtualTime()
+    hospital = FakeHospital(time, lag=lambda n: 0.3)
 
-    made.cycle()
+    result = run_for(probe(hospital, time), time, 2)
 
-    result = made.result()
-    assert (result["attempts"], result["ok"], result["failed"], result["timed_out"]) == (1, 1, 0, 0)
+    assert counts(result) == (1, 1, 1, 0, 0)
     assert result["complete"]
-    assert result["p50_s"] == pytest.approx(0.23)  # three polls of 10 ms, two waits of 100 ms
-    assert hospital.calls[-1] == ("nurse", "POST", "/beds/bed/status")
+    assert result["p50_s"] == pytest.approx(0.3, abs=0.12)  # a poll interval and a query
+    assert ("nurse", "POST", "/beds/bed/status") in hospital.calls
+
+
+def test_slow_invoices_do_not_thin_out_the_slowest_samples():
+    """The review's case: lag grows by half a second each second, so a discharge every 2 s
+    has 30 samples of 0, 1, ... 29 s. Waiting for each invoice before the next discharge
+    gave 9 samples, p50 4.7 s and p95 23.9 s."""
+    time = VirtualTime()
+    hospital = FakeHospital(time, lag=lambda n: float(n))
+
+    result = run_for(probe(hospital, time), time, 60)
+
+    assert counts(result) == (30, 30, 30, 0, 0)
+    assert result["missed"] == 0
+    assert result["complete"]
+    assert result["p50_s"] == pytest.approx(14.0, abs=0.15)
+    assert result["p95_s"] == pytest.approx(28.0, abs=0.15)
+    assert result["max_s"] == pytest.approx(29.0, abs=0.15)
+
+
+def test_the_polling_rate_does_not_grow_with_the_number_of_invoices_pending():
+    time = VirtualTime()
+    hospital = FakeHospital(time, lag=lambda n: 20.0)
+    made = probe(hospital, time)
+
+    run_for(made, time, 30)
+
+    queries = len(hospital.limits)
+    assert queries / time.now <= 1 / (0.1 + 0.01) + 0.1  # one loop, however many wait
+    assert min(hospital.limits) >= 16  # everything that can be pending within the timeout
+
+
+def test_each_invoice_is_matched_to_its_own_admission():
+    time = VirtualTime()
+    hospital = FakeHospital(time, lag=lambda n: (7.0, 1.0)[n])
+    made = probe(hospital, time)
+
+    run_for(made, time, 4)
+
+    assert made.lags == pytest.approx([1.0, 7.0], abs=0.12)  # the second came first
+
+
+def test_stopping_waits_for_the_invoices_still_pending():
+    time = VirtualTime()
+
+    result = run_for(probe(FakeHospital(time, lag=lambda n: 12.0), time), time, 6)
+
+    assert counts(result) == (3, 3, 3, 0, 0)
+    assert result["p50_s"] == pytest.approx(12.0, abs=0.12)
 
 
 def test_an_invoice_that_never_comes_is_counted_as_timed_out_not_dropped():
-    time = FakeTime()
-    made = probe(FakeHospital(time, polls=10_000), time, timeout=5.0)
+    time = VirtualTime()
 
-    made.cycle()
+    result = run_for(probe(FakeHospital(time, lag=lambda n: 1e9), time, timeout=5.0), time, 4)
 
-    result = made.result()
-    assert (result["attempts"], result["ok"], result["timed_out"]) == (1, 0, 1)
+    assert counts(result) == (2, 2, 0, 2, 0)
     assert not result["complete"]
     assert "p50_s" not in result
 
 
+@pytest.mark.parametrize("ending", ["/admissions", "/beds/bed/status"])
+def test_a_slot_missed_because_the_system_was_slow_marks_the_step_incomplete(ending):
+    time = VirtualTime()
+    hospital = FakeHospital(time, slow={ending: 5.0})
+    made = probe(hospital, time)
+
+    result = run_for(made, time, 12)
+
+    assert result["slots"] == 6
+    assert result["missed"] >= 1
+    assert result["discharges"] == 6 - result["missed"]
+    assert not result["complete"]
+
+
+def test_a_slow_bed_clean_up_does_not_lengthen_the_pending_invoice():
+    time = VirtualTime()
+    made = probe(FakeHospital(time, slow={"/beds/bed/status": 5.0}), time)
+
+    run_for(made, time, 2)
+
+    assert made.lags == pytest.approx([0.5], abs=0.12)
+
+
 @pytest.mark.parametrize("refused", [("POST", "admissions"), ("POST", "beds")])
 def test_a_refused_step_is_counted_and_the_next_cycle_cleans_up_first(refused):
-    time = FakeTime()
+    time = VirtualTime()
     hospital = FakeHospital(time, refuse=refused)
     made = probe(hospital, time)
 
-    made.cycle()
+    made.discharge()
     hospital.refuse, before = None, len(hospital.calls)
-    made.cycle()
+    made.discharge()
 
     assert made.result()["failed"] == (1 if refused[1] == "admissions" else 0)
     assert made.result()["cleanup_needed"] == 1
@@ -291,31 +436,73 @@ def test_a_refused_step_is_counted_and_the_next_cycle_cleans_up_first(refused):
 
 
 def test_a_hung_system_fails_the_probe_without_hanging_it():
-    time = FakeTime()
-    made = probe(FakeHospital(time, hang="/billing"), time, timeout=30.0)
+    time = VirtualTime()
 
-    made.cycle()
+    result = run_for(probe(FakeHospital(time, hang="/billing"), time, timeout=30.0), time, 2)
 
-    assert made.result()["timed_out"] == 1
+    assert result["timed_out"] == 1
     assert time.now <= 30 + 10 + 1  # the deadline, plus at most one request's own timeout
 
 
 def test_the_probe_waits_for_traffic_and_stops_when_it_ends():
-    time = FakeTime()
+    time = VirtualTime()
     made = probe(FakeHospital(time), time, interval=2.0)
+    ready = time.now
 
-    made.run(traffic=lambda: 4 <= time.now < 10, stop=lambda: time.now >= 10)
+    made.run(traffic=lambda: ready + 4 <= time.now, stop=lambda: time.now >= ready + 10)
 
-    assert made.result()["attempts"] == 3  # at 4, 6 and 8 s
+    result = made.result()
+    assert result["attempts"] == 3  # at 4, 6 and 8 s
+    assert (result["slots"], result["missed"]) == (3, 0)
 
 
 def test_the_probe_reports_its_own_load():
-    time = FakeTime()
-    made = probe(FakeHospital(time, polls=1), time)
+    time = VirtualTime()
+    hospital = FakeHospital(time, lag=lambda n: 0.0)
+    made = probe(hospital, time)
 
-    made.cycle()
+    result = run_for(made, time, 2)
 
-    assert made.result()["requests"] == 4  # admit, discharge, one poll, clean the bed
+    assert result["requests"] == 4  # admit, discharge, one poll, clean the bed
+    assert result["requests_per_s"] == pytest.approx(2.0, abs=0.1)
+
+
+def test_drain_seconds_do_not_include_waiting_for_the_probes_invoices(monkeypatch):
+    start = datetime(2026, 1, 1)
+    now = [start]
+    measurement = object.__new__(lag_probe.LagMeasurement)
+
+    class Probe:
+        def join(self, timeout=None):
+            now[0] += timedelta(seconds=25)  # invoices still pending
+
+        def is_alive(self):
+            return False
+
+        def result(self):
+            return {}
+
+    class Database:
+        def now(self):
+            return now[0]
+
+    measurement.db, measurement.probe = Database(), Probe()
+    measurement.databases = stack.databases("ms")
+    measurement._start, measurement._stop = start, threading.Event()
+    measurement._thread = Probe()
+    measurement.drain = lambda since: lag_probe.Drain((now[0] - since).total_seconds(), 0, 0, 0)
+    monkeypatch.setattr(lag_probe.stack, "psql", lambda *args: "")
+
+    assert measurement.finish()["audit_lag"]["drain_seconds"] == 0.0
+
+
+def test_missing_counts_are_marked_when_the_last_polls_failed():
+    result = drain(lambda now: state(now, unaudited=3) if now < 2 else OSError(), timeout=5.0)
+
+    assert result.stale
+    assert result.unaudited == 3
+    assert lag_probe.audit_lag_result([0.1], result)["missing_stale"]
+    assert not drain(lambda now: state(now, unaudited=3), timeout=5.0).stale
 
 
 def test_the_load_tests_patient_search_can_never_find_the_probe_patient():

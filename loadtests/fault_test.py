@@ -59,6 +59,7 @@ TRAFFIC_TIMEOUT_SECONDS = 180.0  # Locust prepares its ward before the first req
 BACK_TIMEOUT_SECONDS = 180.0
 DRAIN_LIMIT_SECONDS = 600.0
 VERIFY_TIMEOUT_SECONDS = 900.0
+START_ATTEMPTS = 5
 SAMPLE_SECONDS = 1.0
 
 # What each version has that can be stopped on its own. Never db, keycloak or rabbitmq (the
@@ -191,6 +192,11 @@ def locust_totals(path: Path) -> dict[str, tuple[int, int]]:
 # --- what was lost -----------------------------------------------------------------------
 
 
+def successful_discharges(requests: list[Request]) -> int:
+    name = "POST /admissions/{id}/discharge"
+    return sum(r.name == name and not r.failed for r in requests)
+
+
 def compare_events(
     published: dict[str, set[str]], audited: set[str]
 ) -> tuple[dict[str, list[str]], int]:
@@ -213,7 +219,8 @@ def end_checks(version: str, host: str) -> dict[str, Any]:
     databases = stack.databases(version)
     db = stack.Postgres()
     found: dict[str, Any] = {
-        "published": 0, "lost": None, "unexpected_audit_entries": None, "discharged": 0,
+        "published": 0, "audit_rows": 0, "lost": None, "unexpected_audit_entries": None,
+        "discharged": 0,
         "invoices_missing": None, "invoices_repeated": None, "chain": None, "dead_letters": None,
     }  # fmt: skip
     try:
@@ -225,6 +232,7 @@ def end_checks(version: str, host: str) -> dict[str, Any]:
             }
             audited = {r[0] for r in db(databases.audit, "SELECT event_id FROM audit_log")}
             found["published"] = sum(map(len, published.values()))
+            found["audit_rows"] = len(audited)  # event ids are unique
             found["lost"], found["unexpected_audit_entries"] = compare_events(published, audited)
         with contextlib.suppress(psycopg.Error):
             discharged = {
@@ -369,7 +377,7 @@ class Monitor(threading.Thread):
 @contextlib.contextmanager
 def stopped(version: str, service: str, marks: dict[str, float]) -> Iterator[None]:
     """Stop the service for the block and start it again however the block ends, noting
-    when (host clock). Ctrl+C is ignored while it is being started."""
+    when (host clock). No interrupt reaches the restart."""
     check_service(version, service)
     try:
         marks["stop_issued"] = time.time()
@@ -379,20 +387,50 @@ def stopped(version: str, service: str, marks: dict[str, float]) -> Iterator[Non
             raise stack.StackError(f"{service} is still running after `docker compose stop`")
         yield
     finally:
-        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        with uninterrupted():
+            start_again(version, service, marks)
+
+
+@contextlib.contextmanager
+def uninterrupted() -> Iterator[None]:
+    """Ignore Ctrl+C, Ctrl+Break and termination, where the platform has them."""
+    previous = {
+        getattr(signal, name): signal.signal(getattr(signal, name), signal.SIG_IGN)
+        for name in ("SIGINT", "SIGTERM", "SIGBREAK")
+        if hasattr(signal, name)
+    }
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def start_again(version: str, service: str, marks: dict[str, float]) -> None:
+    if "stopped" not in marks:
+        # The stop was interrupted or gave up, but the container may still be shutting down,
+        # and a `start` would do nothing to it. Another `stop` waits for the end.
+        print(f"--- the stop of {service} did not finish; letting it finish", flush=True)
+        with contextlib.suppress(stack.StackError):
+            stack.compose("--profile", version, "stop", service)
+    failure = None
+    for attempt in range(START_ATTEMPTS):
+        if attempt:
+            time.sleep(2)
         try:
             marks["start_issued"] = time.time()
             stack.compose("--profile", version, "start", service)
-        except BaseException:
-            print(
-                f"!!! {service} could not be started again. Start it by hand:\n"
-                f"    docker compose --profile {version} start {service}",
-                file=sys.stderr,
-                flush=True,
-            )
-            raise
-        finally:
-            signal.signal(signal.SIGINT, previous)
+            if service in stack.running_services():
+                return
+        except stack.StackError as error:
+            failure = error
+    print(
+        f"!!! {service} is NOT running. Start it by hand:\n"
+        f"    docker compose --profile {version} start {service}",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise stack.StackError(f"{service} is not running after {START_ATTEMPTS} starts") from failure
 
 
 def wait_until_back(service: str, host: str, timeout: float = BACK_TIMEOUT_SECONDS) -> bool:
@@ -423,6 +461,21 @@ def problems(result: dict[str, Any]) -> list[str]:
         count = sum(map(len, result["lost"].values()))
         first = ", ".join(i for ids in result["lost"].values() for i in ids[:3])
         found.append(f"{count} events have no audit entry (for example {first})")
+    # A check that compared nothing, or not everything, has not passed.
+    if result["lost"] is not None:
+        if not result["published"]:
+            found.append("there were no events in any outbox, so nothing was compared")
+        # Every version this test runs writes an audit entry only for an outbox event.
+        if result["unexpected_audit_entries"]:
+            found.append(f"{result['unexpected_audit_entries']} audit entries have no outbox event")
+    if result["invoices_missing"] is not None:
+        if not result["discharged"]:
+            found.append("there was no discharged admission, so no invoice was checked")
+        if result["discharged"] < result["locust_discharges"]:
+            found.append(
+                f"the database has {result['discharged']} discharged admissions, fewer than "
+                f"the {result['locust_discharges']} discharges Locust saw succeed"
+            )
     if result["invoices_missing"] is None:
         found.append("invoices could not be checked")
     else:
@@ -440,6 +493,11 @@ def problems(result: dict[str, Any]) -> list[str]:
         found.append("the audit hash chain could not be verified")
     elif not chain["valid"]:
         found.append(f"the audit hash chain is broken at entry {chain['first_invalid_entry_id']}")
+    elif result["lost"] is not None and chain.get("entries_checked") != result["audit_rows"]:
+        found.append(
+            f"the chain check checked {chain.get('entries_checked')} entries, not the "
+            f"{result['audit_rows']} in the audit log"
+        )
     if result["dead_letters"] is None:
         found.append("the dead-letter queues could not be read")
     else:
@@ -448,7 +506,8 @@ def problems(result: dict[str, Any]) -> list[str]:
     if not drain.complete:
         found.append(
             f"the backlog did not drain after the load stopped ({drain.unaudited} events "
-            f"unaudited, {drain.unbilled} unbilled)"
+            f"unaudited, {drain.unbilled} unbilled"
+            + ("; these may be out of date, the last polls failed)" if drain.stale else ")")
         )
     found += [f"the request log and Locust disagree: {d}" for d in result["locust_differences"]]
     return found
@@ -500,7 +559,8 @@ def build_report(result: dict[str, Any]) -> str:
         "",
         "## Failures by status code",
         "",
-        "502 is the gateway finding no service; 503 is a service refusing.",
+        "502 is the gateway finding no service; 503 is a service refusing; 504 is the gateway "
+        "giving up waiting for one.",
         "",
         "| Endpoint | " + " | ".join(PHASES) + " |",
         "|---|" + "---|" * len(PHASES),
@@ -563,7 +623,8 @@ def build_report(result: dict[str, Any]) -> str:
         f"- Outbox events: {result['published']}; without an audit entry: "
         f"{'unknown' if result['lost'] is None else sum(map(len, result['lost'].values()))}; "
         f"audit entries of no outbox event: {result['unexpected_audit_entries']}",
-        f"- Discharged admissions: {result['discharged']}; without an invoice: "
+        f"- Discharged admissions: {result['discharged']} (Locust saw "
+        f"{result['locust_discharges']} discharges succeed); without an invoice: "
         f"{_count(result['invoices_missing'])}; with more than one: "
         f"{_count(result['invoices_repeated'])}",
         f"- Hash chain: {_chain(result['chain'])}",
@@ -613,6 +674,7 @@ def wait_for(until: float, locust: subprocess.Popen) -> None:
 def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
     host, version, service = args.host.rstrip("/"), args.version, args.service
     info = stack.stack_info(version)
+    stack.warn_if_not_a_commit(info)
     started = datetime.now().isoformat(timespec="seconds")
     marker, stop_file, log = out / "traffic", out / "stop", out / "requests.csv"
     prefix = out / "locust"
@@ -696,6 +758,7 @@ def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
             requests, locust_totals(prefix.with_name("locust_stats.csv"))
         ),
         "other_problems": other,
+        "locust_discharges": successful_discharges(requests),
         **end_checks(version, host),
     }
     for stale in (marker, marker.with_name("traffic.stopped"), stop_file):

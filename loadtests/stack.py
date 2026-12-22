@@ -24,6 +24,8 @@ VERSIONS = ("m-sync", "m-async", "ms")
 GATEWAY_ADDRESS = "127.0.0.1:8100"  # compose.yaml: the gateway of every version
 SERVICES = ("patients", "scheduling", "admissions", "billing", "audit")
 GATEWAYS = ("gateway", "ms-gateway")
+# Well over the 30 s stop grace period and the slowest normal call: only a hang reaches it.
+COMPOSE_TIMEOUT_SECONDS = 120.0
 # The application containers that run in each version, and no others.
 APP_SERVICES = {
     "m-sync": {"monolith", "gateway"},
@@ -72,7 +74,13 @@ def docker(*args: str, timeout: float | None = None) -> subprocess.CompletedProc
 
 
 def compose(*args: str) -> str:
-    result = docker("compose", *args)
+    try:
+        result = docker("compose", *args, timeout=COMPOSE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise StackError(
+            f"docker compose {' '.join(args)} did not finish within "
+            f"{COMPOSE_TIMEOUT_SECONDS:.0f} s. Is Docker responding?"
+        ) from error
     if result.returncode != 0:
         raise StackError(f"docker compose {' '.join(args)} failed:\n{result.stderr}")
     return result.stdout
@@ -175,6 +183,15 @@ def stack_info(version: str) -> dict[str, Any]:
         "image_is_current_build": image_ids == [current],
         "containers": containers,
     }
+
+
+def warn_if_not_a_commit(info: Mapping[str, Any]) -> None:
+    if not info["image_is_current_build"] or not info["clean_tree"]:
+        print(
+            "WARNING: the images are not the current `hms:dev` build, or the working tree "
+            "has uncommitted changes. These results are not those of a commit.",
+            flush=True,
+        )
 
 
 def describe_stack(info: Mapping[str, Any]) -> list[str]:

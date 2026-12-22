@@ -168,6 +168,9 @@ def test_the_summary_shows_the_stack_the_lag_and_what_is_incomplete(tmp_path):
         },
         "invoice_lag": {
             "attempts": 5,
+            "slots": 6,
+            "discharges": 4,
+            "missed": 2,
             "ok": 3,
             "failed": 1,
             "timed_out": 1,
@@ -194,6 +197,6 @@ def test_the_summary_shows_the_stack_the_lag_and_what_is_incomplete(tmp_path):
         "| `patients` | 0.7 | 480 |",
         "failed_calls: 2",
         "| 5 | 9 | 4 | **incomplete** | 0.250 | 1.500 | 2.000 | not drained |",
-        "| 5 | 5 | 3 | 1 | 1 | **incomplete** | 0.400 | 0.900 | 0.900 | 2.1 |",
+        "| 5 | 6 | 4 | 3 | 1 | 1 | **incomplete** | 0.400 | 0.900 | 0.900 | 2.1 |",
     ):
         assert told in summary, told

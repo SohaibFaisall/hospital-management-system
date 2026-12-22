@@ -87,6 +87,8 @@ def test_a_refused_admission_gives_the_bed_back(status):
 
     assert ward.state() == (["bed-2", "bed-1"], ["pat-2", "pat-1"], [])
     assert len(client.calls) == 1
+    # A 502 may follow an admission the service did carry out; a 503 is its own refusal.
+    assert ward.doubtful == ({"pat-1"} if status == 502 else set())
 
 
 @pytest.mark.parametrize("status", [409, 422])
@@ -110,6 +112,7 @@ def test_a_lost_answer_that_saved_nothing_gives_the_bed_back(status):
         "/admissions",
         {"patient_id": "pat-1", "status": "admitted"},
     )
+    assert ward.doubtful == {"pat-1"}  # it may still be committed, after the check
 
 
 def test_a_lost_answer_for_a_saved_admission_carries_the_stay_on():
@@ -153,9 +156,13 @@ def test_a_doubtful_patient_is_checked_before_being_admitted_again():
     assert ward.doubtful == set()
 
 
+def found(stay_bed):
+    return Response(200, [{"id": "saved", "current_bed_id": stay_bed}])
+
+
 def test_a_doubtful_patient_who_was_admitted_is_discharged_not_admitted_again():
-    ward = doubt_the_first_patient()
-    client = Client(check=[Response(200, [{"id": "saved", "current_bed_id": "bed-9"}])])
+    ward = doubt_the_first_patient()  # pools: beds 2, 1; patients 1, 2
+    client = Client(check=[found("bed-9")])
 
     ward.stay(client)
 
@@ -165,7 +172,31 @@ def test_a_doubtful_patient_who_was_admitted_is_discharged_not_admitted_again():
         "/beds/bed-9/status",
     ]
     assert ward.doubtful == set()
-    assert sorted(ward.patients) == ["pat-1", "pat-2"]
+    # The bed taken for this task was never used, and the stay's bed is free again.
+    assert ward.state() == (["bed-1", "bed-2", "bed-9"], ["pat-2", "pat-1"], [])
+
+
+def test_the_bed_of_a_found_stay_is_not_put_into_the_pool_twice():
+    ward = doubt_the_first_patient()
+
+    ward.stay(Client(check=[found("bed-1")]))
+
+    assert ward.state() == (["bed-1", "bed-2"], ["pat-2", "pat-1"], [])
+
+
+def test_a_found_stay_that_cannot_be_discharged_holds_its_own_bed():
+    ward = doubt_the_first_patient()
+
+    ward.stay(Client(check=[found("bed-9")], discharge=[Response(503)]))
+
+    assert ward.state() == (["bed-1", "bed-2"], ["pat-2"], [("bed-9", "saved", "pat-1")])
+
+    ward.stay(Client(check=[found("bed-9")]))  # finished by a later task
+
+    beds, patients, held = ward.state()
+    assert sorted(beds) == ["bed-1", "bed-2", "bed-9"]
+    assert sorted(patients) == ["pat-1", "pat-2"]
+    assert held == []
 
 
 def test_a_doubtful_patient_who_still_cannot_be_checked_is_not_admitted():
