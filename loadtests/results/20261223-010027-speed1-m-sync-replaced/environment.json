@@ -1,0 +1,53 @@
+{
+  "run": "speed1-m-sync",
+  "started": "2026-12-23T01:00:26",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 24.6,
+    "cpu_max_pct": 65.6,
+    "available_memory_mb": 2304,
+    "mains_power": true
+  },
+  "host_after": {
+    "cpu_mean_pct": 16.3,
+    "cpu_max_pct": 32.2,
+    "available_memory_mb": 2877,
+    "mains_power": true
+  },
+  "containers": {
+    "db": {
+      "cpu_seconds": 73.538551,
+      "throttled_seconds": 23.740703,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 65.4,
+      "throttled_seconds_in_run": 23.7
+    },
+    "gateway": {
+      "cpu_seconds": 11.291585,
+      "throttled_seconds": 0.890802,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 11.0,
+      "throttled_seconds_in_run": 0.1
+    },
+    "keycloak": {
+      "cpu_seconds": 43.690802,
+      "throttled_seconds": 36.257169,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 11.3,
+      "throttled_seconds_in_run": 1.1
+    },
+    "monolith": {
+      "cpu_seconds": 324.654871,
+      "throttled_seconds": 7.221493,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 222.9,
+      "throttled_seconds_in_run": 2.9
+    }
+  }
+}

@@ -1,0 +1,3 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,POST /appointments,LocustBadStatusCode(code=503),74,2026-12-22T22:28:51Z,2026-12-22T22:29:41Z
+POST,POST /admissions,LocustBadStatusCode(code=503),54,2026-12-22T22:28:51Z,2026-12-22T22:29:43Z
