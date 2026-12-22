@@ -12,8 +12,18 @@ from sqlalchemy import func, select, text
 
 from hms import worker
 from hms.config import Settings
-from hms.modules.admissions.events import PatientAdmitted, PatientDischarged
-from hms.modules.billing.models import AccountStatus, BillingAccount, ChargeLine
+from hms.modules.admissions.events import (
+    AdmissionCancelled,
+    PatientAdmitted,
+    PatientDischarged,
+    PatientTransferred,
+)
+from hms.modules.billing.models import (
+    AccountStatus,
+    BillingAccount,
+    ChargeLine,
+    ProcessedEvent,
+)
 from hms.modules.billing.service import seed_default_tariffs
 from hms.shared import event_codec, topology
 from hms.shared.consumer import Consumer
@@ -79,6 +89,31 @@ def state(database: Database) -> tuple:
     return accounts, lines, outbox
 
 
+TRANSFERRED = PatientTransferred(
+    occurred_at=datetime(2026, 3, 5, 10, tzinfo=UTC),
+    actor="nurse",
+    admission_id="adm-1",
+    patient_id="p1",
+    from_bed_id="b1",
+    to_bed_id="b2",
+    to_ward_type="icu",
+    reason="step-up",
+)
+CANCELLED = AdmissionCancelled(
+    occurred_at=datetime(2026, 3, 5, 10, tzinfo=UTC),
+    actor="nurse",
+    admission_id="adm-1",
+    patient_id="p1",
+    bed_id="b1",
+    reason="entered in error",
+)
+
+
+def inbox(database: Database) -> set[str]:
+    with database.session_factory() as session:
+        return set(session.scalars(select(ProcessedEvent.event_id)))
+
+
 def test_the_billing_consumer_reads_the_billing_queue_one_message_at_a_time(consumer):
     assert consumer.queue is topology.BILLING_QUEUE
     assert consumer.prefetch == 1
@@ -114,6 +149,54 @@ def test_a_missing_tariff_is_dead_lettered_after_three_attempts(consumer, caplog
 
     assert "attempt 3 of 3" in caplog.text and "No billing tariff" in caplog.text
     assert state(consumer.database) == ([], 0, [])
+
+
+def test_a_discharge_after_a_dead_lettered_admission_is_dead_lettered_and_can_be_replayed(
+    consumer,
+):
+    admission, discharge = event_codec.encode(ADMITTED), event_codec.encode(DISCHARGED)
+    assert consumer.process(admission) is False  # no tariffs yet
+    assert consumer.process(discharge) is False
+    assert inbox(consumer.database) == set()  # so a replay is not taken for a duplicate
+    assert state(consumer.database) == ([], 0, [])
+
+    seed(consumer.database)
+    assert consumer.process(admission) is True  # the dead letters, in their original order
+    assert consumer.process(discharge) is True
+
+    accounts, _, outbox = state(consumer.database)
+    assert accounts == [("adm-1", AccountStatus.INVOICED, 25_000 + 2 * 40_000)]
+    assert [key for key, _ in outbox] == ["billing.InvoiceIssued"]
+
+
+@pytest.mark.parametrize("event", [TRANSFERRED, CANCELLED], ids=["transfer", "cancellation"])
+def test_an_event_without_a_billing_account_is_dead_lettered(consumer, event, caplog):
+    seed(consumer.database)
+
+    with caplog.at_level("WARNING", logger="hms.shared.consumer"):
+        assert consumer.process(event_codec.encode(event)) is False
+
+    assert "attempt 3 of 3" in caplog.text and "NoBillingAccountError" in caplog.text
+    assert inbox(consumer.database) == set()
+    assert state(consumer.database) == ([], 0, [])
+
+
+def test_a_duplicate_discharge_after_a_normal_stay_changes_nothing(consumer):
+    seed(consumer.database)
+    for event in (ADMITTED, DISCHARGED):
+        assert consumer.process(event_codec.encode(event)) is True
+    before = state(consumer.database)
+
+    assert consumer.process(event_codec.encode(DISCHARGED)) is True
+
+    assert state(consumer.database) == before
+
+
+def test_an_event_already_in_the_inbox_is_a_duplicate_even_without_an_account(consumer):
+    with consumer.database.session_factory.begin() as session:
+        session.add(ProcessedEvent(event_id=DISCHARGED.event_id, event_name=DISCHARGED.name))
+
+    assert consumer.process(event_codec.encode(DISCHARGED)) is True
 
 
 def test_the_billing_worker_stops_cleanly_on_a_signal(monkeypatch):
