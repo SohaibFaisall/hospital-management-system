@@ -56,3 +56,39 @@ each container's CPU and memory per step (`docker stats`).
 `--version ms` does the same for the microservices: it imports patients into the `patients`
 service and practitioners into `scheduling`, waits until every outbox event of every service is
 in the audit log, and sends each service one signed request before it reports ready.
+
+## Delays and faults
+
+Name the version on a Docker stack. The runner then checks that it is the version running, and
+records the commit, image, container limits and whether the working tree was clean:
+
+```powershell
+python loadtests/prepare_stack.py --version ms
+python loadtests/run_baseline.py --host http://127.0.0.1:8100 --version ms --docker-stats --lag-probe --label "microservices"
+```
+
+`--lag-probe` adds two measurements per step (method and limits in `lag_probe.py` and in the
+summary):
+
+- **audit lag**, `recorded_at - occurred_at` of every audit entry of the step, read only once
+  every event written during the step has its entry (the next step waits for that);
+- **invoice lag**, from a discharge response to the invoice, timed by a probe patient who is
+  admitted and discharged every 2 s. The probe is extra load, the same for every version.
+
+The fault test stops one service for a minute under 50 staff, starts it again and checks that
+nothing was lost:
+
+```powershell
+python loadtests/prepare_stack.py --version ms
+python loadtests/fault_test.py --version ms --service patients
+```
+
+`--service` takes `patients`, `scheduling`, `admissions`, `billing`, `audit`, `billing-worker`
+or `ms-audit-worker` for `ms`, and `audit-worker` for `m-async`; M-sync is one process. It writes
+`fault_<service>.md` (requests and failures per endpoint and phase, backlog, drain time, end
+check) and exits with code 1 if anything was lost or could not be checked. Prepare the stack
+again before the next run.
+
+When the system fails, the inpatient task no longer uses up its beds: a refused or lost
+admission gives the bed back, and a patient who may still be admitted is held until the stay
+is finished (`inpatient.py`). The requests of a healthy stay are unchanged.

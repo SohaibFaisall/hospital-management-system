@@ -17,6 +17,7 @@ from collections import deque
 from datetime import UTC, datetime, timedelta
 
 import httpx
+from inpatient import inpatient_stay  # beside this file too
 from locust import FastHttpUser, between, events, task
 from locust.exception import StopUser
 from tokens import TOKENS  # beside this file; Locust puts its folder on the path
@@ -34,6 +35,8 @@ PATIENT_IDS: list[str] = []
 PRACTITIONER_IDS: list[str] = []
 FREE_BEDS: deque[str] = deque()
 FREE_INPATIENTS: deque[str] = deque()  # patients reserved for admissions, never double-admitted
+HELD_STAYS: deque[tuple[str, str, str]] = deque()  # (bed, admission, patient), see inpatient.py
+DOUBTFUL_PATIENTS: set[str] = set()
 APPOINTMENT_SLOTS = itertools.count()
 APPOINTMENT_EPOCH = datetime(2030, 1, 1, tzinfo=UTC) + timedelta(days=random.randint(0, 30_000))
 
@@ -159,37 +162,14 @@ class HospitalStaff(FastHttpUser):
     @task(2)
     def inpatient_stay(self) -> None:
         """Admit, discharge (billing issues the invoice), then clean the bed."""
-        try:
-            bed_id, patient_id = FREE_BEDS.popleft(), FREE_INPATIENTS.popleft()
-        except IndexError:
-            return  # every load-test bed is busy; a real ward would queue too
-        released = False
-        try:
-            admitted = self.client.post(
-                "/admissions",
-                json={"patient_id": patient_id, "bed_id": bed_id, "reason": "Load test stay"},
-                headers=self.as_role("doctor"),
-                name="POST /admissions",
-            )
-            if not admitted.ok:
-                return
-            self.client.post(
-                f"/admissions/{admitted.json()['id']}/discharge",
-                json={"disposition": "home"},
-                headers=self.as_role("doctor"),
-                name="POST /admissions/{id}/discharge",
-            )
-            cleaned = self.client.post(
-                f"/beds/{bed_id}/status",
-                json={"status": "available"},
-                headers=self.as_role("nurse"),
-                name="POST /beds/{id}/status",
-            )
-            released = cleaned.ok
-        finally:
-            FREE_INPATIENTS.append(patient_id)
-            if released:
-                FREE_BEDS.append(bed_id)
+        inpatient_stay(
+            self.client,
+            self.as_role,
+            FREE_BEDS,
+            FREE_INPATIENTS,
+            HELD_STAYS,
+            DOUBTFUL_PATIENTS,
+        )
 
     @task(2)
     def billing_worklist(self) -> None:
