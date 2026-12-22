@@ -1,4 +1,6 @@
-"""`python -m hms.worker`: the audit worker's entry point."""
+"""`python -m hms.worker`: the entry point, and the audit worker.
+
+The billing worker is in test_billing_worker.py."""
 
 import signal
 import threading
@@ -17,12 +19,6 @@ def restore_signal_handlers():
     yield
     for number, handler in saved.items():
         signal.signal(number, handler)
-
-
-def test_billing_is_not_available_until_the_services_split(capsys):
-    assert worker.main(["billing"]) != 0
-
-    assert "not available until the services split" in capsys.readouterr().err
 
 
 def test_an_unknown_worker_is_refused(capsys):

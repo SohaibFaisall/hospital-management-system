@@ -1,4 +1,8 @@
-"""Fitness function: modules may only use each other's `public` and `events` (ADR-0001)."""
+"""Fitness functions for the boundaries (ADR-0001).
+
+Modules may only use each other's `public` and `events`. A service entry point may only use
+its own module.
+"""
 
 import ast
 from pathlib import Path
@@ -6,6 +10,8 @@ from pathlib import Path
 import hms.modules
 
 MODULES_DIR = Path(hms.modules.__file__).parent
+SERVICES_DIR = MODULES_DIR.parent / "services"
+SERVICES = ("admissions", "audit", "billing", "patients", "scheduling")
 ALLOWED_CROSS_MODULE = {"public", "events"}
 
 
@@ -56,4 +62,55 @@ def test_checker_catches_a_violation(tmp_path):
 
     assert find_boundary_violations(tmp_path) == [
         "scheduling/service.py:1 imports hms.modules.patients.models"
+    ]
+
+
+def find_service_violations(services_dir: Path = SERVICES_DIR) -> list[str]:
+    """What the entry points import from `hms` beyond their own module and the shared code.
+
+    `app.py`, the shared factory, has no module of its own.
+    """
+    violations = []
+    for path in sorted(services_dir.glob("*.py")):
+        name = path.stem
+        allowed = ["hms.shared", "hms.config"]
+        if name not in ("__init__", "app"):
+            allowed += [f"hms.modules.{name}", "hms.services.app"]
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imported = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                # Name by name, so `from hms import main` is seen as hms.main. A relative
+                # import keeps its dots and is refused.
+                base = "." * node.level + (node.module or "")
+                imported = [f"{base}.{alias.name}" for alias in node.names]
+            else:
+                continue
+            violations += [
+                f"{path.name}:{node.lineno} imports {target}"
+                for target in imported
+                if target.startswith((".", "hms"))
+                and not any(target == a or target.startswith(f"{a}.") for a in allowed)
+            ]
+    return violations
+
+
+def test_services_import_only_their_module_and_shared():
+    assert {path.stem for path in SERVICES_DIR.glob("*.py")} == {"__init__", "app", *SERVICES}
+    assert find_service_violations() == []
+
+
+def test_service_checker_catches_a_violation(tmp_path):
+    (tmp_path / "billing.py").write_text(
+        "from hms.modules.billing.api import router\n"
+        "from hms.services.app import create_service_app\n"
+        "from hms.modules.admissions import events\n"
+        "from hms import main\n"
+    )
+    (tmp_path / "app.py").write_text("import hms.modules.audit.service\n")
+
+    assert find_service_violations(tmp_path) == [
+        "app.py:1 imports hms.modules.audit.service",
+        "billing.py:3 imports hms.modules.admissions.events",
+        "billing.py:4 imports hms.main",
     ]
