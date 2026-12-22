@@ -345,6 +345,36 @@ def test_booking_with_patients_down_gives_503_and_saves_nothing():
     app.state.db.engine.dispose()
 
 
+def booking(patient_id: str, practitioner_id: str) -> dict[str, str]:
+    return {
+        "patient_id": patient_id,
+        "practitioner_id": practitioner_id,
+        "start_at": tomorrow_at(10).isoformat(),
+        "reason": "check-up",
+    }
+
+
+def test_booking_while_patients_hangs_gives_503_and_saves_nothing():
+    with hanging_service() as url:
+        app = service_app("scheduling", in_memory(patients_url=url))
+        with TestClient(app, headers=DEFAULT_HEADERS) as client:
+            practitioner = add_practitioner(client)
+            saved = rows(app, OutboxMessage)
+
+            started = time.monotonic()
+            response = client.post("/appointments", json=booking("p1", practitioner["id"]))
+            elapsed = time.monotonic() - started
+
+            print(f"patients hanging: booking got 503 in {elapsed:.2f}s")
+            assert response.status_code == 503, response.text
+            assert response.headers["Retry-After"] == "1"
+            assert response.json()["detail"] == "The patients service is unavailable. Try again."
+            assert elapsed < LIMIT_SECONDS
+            assert rows(app, Appointment) == 0
+            assert rows(app, OutboxMessage) == saved
+        app.state.db.engine.dispose()
+
+
 # --- The caller's token -------------------------------------------------------
 
 
@@ -471,6 +501,48 @@ def test_the_monolith_has_no_internal_routes(client, path):
 
 
 # --- The monolith -------------------------------------------------------------
+
+
+class RecordingDirectory:
+    """Stands in for the HTTP directory, which never touches the session: records whether a
+    database transaction was open each time it was asked."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, bool]] = []
+
+    def patient_exists(self, session, patient_id):
+        self.asked.append(("patient", session.in_transaction()))
+        return True
+
+    def practitioner_exists(self, session, practitioner_id):
+        self.asked.append(("practitioner", session.in_transaction()))
+        return True
+
+
+def test_scheduling_holds_no_open_transaction_while_it_asks():
+    app = service_app("scheduling")
+    with TestClient(app, headers=DEFAULT_HEADERS) as client:
+        spy = app.state.directory = RecordingDirectory()
+        practitioner = add_practitioner(client)
+
+        response = client.post("/appointments", json=booking("p1", practitioner["id"]))
+
+        assert response.status_code == 201, response.text
+        assert spy.asked == [("patient", False)]
+    app.state.db.engine.dispose()
+
+
+def test_admissions_holds_no_open_transaction_during_either_check():
+    with admissions_service(NOWHERE) as client:
+        spy = client.app.state.directory = RecordingDirectory()
+        bed_id = free_bed(client)
+
+        response = client.post(
+            "/admissions", json=admission(bed_id, attending_practitioner_id="d1")
+        )
+
+        assert response.status_code == 201, response.text
+        assert spy.asked == [("patient", False), ("practitioner", False)]
 
 
 class SpyDirectory(LocalDirectory):

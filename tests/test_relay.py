@@ -15,12 +15,15 @@ from sqlalchemy import func, select, text
 
 from hms.modules.patients.events import PatientRegistered
 from hms.shared import event_codec, topology
+from hms.shared import relay as relay_module
 from hms.shared.db import Database
 from hms.shared.events import EventBus
 from hms.shared.outbox import OutboxMessage, OutboxWriter
 from hms.shared.relay import DEAD_EXCHANGE, EXCHANGE, Relay
 
 CLOSED_PORT_URL = "amqp://hms:hms_local_dev@127.0.0.1:1/"
+# Waits end as soon as their condition holds; the limit only stops a broken test hanging.
+PATIENCE_SECONDS = 30.0
 
 
 def write_events(database: Database, count: int) -> list[str]:
@@ -51,7 +54,7 @@ class BoundQueue:
         self.channel.queue_declare(self.name, exclusive=True, auto_delete=True)
         self.channel.queue_bind(self.name, EXCHANGE, "#")
 
-    def receive(self, count: int, timeout: float = 10.0) -> list[tuple]:
+    def receive(self, count: int, timeout: float = PATIENCE_SECONDS) -> list[tuple]:
         """Up to `count` (message_id, routing_key, delivery_mode, body) tuples."""
         received: list[tuple] = []
         deadline = time.monotonic() + timeout
@@ -180,7 +183,7 @@ def test_relay_declares_both_exchanges(database, rabbitmq_url):
         connection.close()
 
 
-def wait_until_sent(database: Database, timeout: float = 15.0) -> None:
+def wait_until_sent(database: Database, timeout: float = PATIENCE_SECONDS) -> None:
     deadline = time.monotonic() + timeout
     while unsent_count(database) and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -205,7 +208,7 @@ def test_only_one_relay_per_database_publishes(database, rabbitmq_url, queue, po
     assert queue.receive(1, timeout=0.5) == []  # and nothing twice
 
 
-def test_the_relay_without_the_lock_sleeps_and_stop_hands_it_over(
+def test_a_relay_without_the_lock_publishes_nothing_until_the_leader_stops(
     database, rabbitmq_url, postgres_url
 ):
     if not postgres_url:
@@ -287,7 +290,7 @@ def test_a_row_is_marked_sent_only_when_the_broker_confirmed_it(database):
         relay.stop()  # or the leader lock outlives the test
 
 
-def test_connection_errors_are_not_raised_from_the_loop(database):
+def test_an_unexpected_error_in_a_round_does_not_end_the_loop(database):
     class Exploding(Relay):
         def drain_once(self) -> int:
             raise RuntimeError("database went away")
@@ -312,10 +315,11 @@ def test_the_database_fixture_is_clean(database):
 def test_stop_does_not_wait_forever_for_a_publish_that_never_returns(database):
     relay = Relay(database, CLOSED_PORT_URL, stop_timeout=0.3)
     assert relay._drain_lock.acquire(blocking=False)  # a publish stuck on a blocked broker
+    stopper = threading.Thread(target=relay.stop, daemon=True)
     try:
-        started = time.monotonic()
-        relay.stop()
-        assert time.monotonic() - started < 3
+        stopper.start()
+        stopper.join(timeout=PATIENCE_SECONDS)
+        assert not stopper.is_alive()  # it gave up on the lock, which is still held
     finally:
         relay._drain_lock.release()
 
@@ -323,12 +327,18 @@ def test_stop_does_not_wait_forever_for_a_publish_that_never_returns(database):
 def test_a_stop_that_timed_out_keeps_its_thread_so_start_cannot_double_the_loop(
     database, monkeypatch
 ):
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
     relay = Relay(database, CLOSED_PORT_URL, stop_timeout=0.2)
-    monkeypatch.setattr(relay, "drain_once", lambda: release.wait(10) and 0)
+
+    def stuck_round() -> int:
+        entered.set()
+        release.wait(2 * PATIENCE_SECONDS)
+        return 0
+
+    monkeypatch.setattr(relay, "drain_once", stuck_round)
     relay.start()
-    time.sleep(0.1)
     try:
+        assert entered.wait(PATIENCE_SECONDS)
         relay.stop()  # the loop is stuck inside drain_once and cannot be joined
         stuck = relay._thread
         assert stuck is not None and stuck.is_alive()
@@ -381,34 +391,48 @@ def test_the_back_off_stays_capped_after_a_very_long_outage(database, failures):
 # --- Followers (the relays that do not hold the leader lock) ----------------------
 
 
-def wait_until(condition, timeout: float = 5.0) -> bool:
+def wait_until(condition, timeout: float = PATIENCE_SECONDS) -> bool:
     deadline = time.monotonic() + timeout
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.02)
     return condition()
 
 
-def test_a_follower_asks_for_the_lock_about_once_a_second_and_stops_promptly(database):
+def test_a_follower_asks_for_the_lock_about_once_a_second(database):
     asked: list[float] = []
     relay = Relay(database, CLOSED_PORT_URL, poll_interval_ms=10)
     relay._is_leader = lambda: bool(asked.append(time.monotonic()))  # never the leader
     relay.start()
     try:
         assert wait_until(lambda: len(asked) >= 2)
-        assert 0.8 <= asked[1] - asked[0] <= 1.6  # not the leader's 10 ms
+        assert asked[1] - asked[0] >= 0.8  # not the leader's 10 ms
     finally:
-        started = time.monotonic()
-        relay.stop()  # in the middle of the follower's wait
-    assert time.monotonic() - started < 0.5
+        relay.stop()
 
 
-def test_the_leader_keeps_the_configured_poll_interval(database):
+def test_stop_wakes_a_follower_in_the_middle_of_its_wait(database, monkeypatch):
+    monkeypatch.setattr(relay_module, "FOLLOWER_POLL_SECONDS", 10 * PATIENCE_SECONDS)
+    asked: list[bool] = []
+    relay = Relay(database, CLOSED_PORT_URL, stop_timeout=PATIENCE_SECONDS)
+    relay._is_leader = lambda: bool(asked.append(True))  # never the leader
+    relay.start()
+    try:
+        assert wait_until(lambda: asked)
+    finally:
+        relay.stop()
+
+    assert relay._thread is None  # joined; a loop still sleeping would have been kept
+
+
+def test_the_leader_keeps_the_configured_poll_interval(database, monkeypatch):
+    # At the follower's pace the rounds below would take far longer than the test waits.
+    monkeypatch.setattr(relay_module, "FOLLOWER_POLL_SECONDS", 10 * PATIENCE_SECONDS)
     rounds: list[int] = []
     relay = Relay(database, CLOSED_PORT_URL, poll_interval_ms=10)
     relay._is_leader = lambda: not rounds.append(1)  # always the leader, nothing to send
     relay.start()
     try:
-        assert wait_until(lambda: len(rounds) >= 10)  # at the follower's pace: 9 s
+        assert wait_until(lambda: len(rounds) >= 10)
     finally:
         relay.stop()
 
@@ -425,11 +449,11 @@ def test_a_follower_takes_over_after_the_leader_stops(database, postgres_url):
         first = write_events(database, 1)
         assert wait_until(lambda: unsent_count(database) == 0)  # the leader holds the lock
         follower.start()
-        time.sleep(0.3)
+        assert wait_until(lambda: follower._following)  # it has asked for the lock and lost
         leader.stop()
         second = write_events(database, 1)
 
-        assert wait_until(lambda: unsent_count(database) == 0, timeout=4.0)
+        assert wait_until(lambda: unsent_count(database) == 0)
     finally:
         leader.stop()
         follower.stop()

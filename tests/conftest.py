@@ -31,6 +31,7 @@ from hms.shared.auth import Role, decode
 from hms.shared.db import Database
 from hms.shared.outbox import OutboxMessage
 from hms.shared.time import utcnow
+from tests.broker import VhostUnavailable, private_vhost
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,6 +69,9 @@ TEST_ISSUER = "https://keycloak.test/realms/hms"
 TEST_AUDIENCE = "hms-api"
 SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ALL_ROLES = tuple(Role)
+# DEFAULT_HEADERS is signed once, at import, so it must outlast the slowest run. Tests of
+# expiry set `exp` themselves.
+TEST_TOKEN_LIFETIME = timedelta(hours=12)
 
 
 class LocalKeyVerifier:
@@ -86,7 +90,7 @@ def make_token(username: str, roles: tuple[str, ...], key: Any = None, **claims:
         "preferred_username": username,
         "realm_access": {"roles": list(roles)},
         "iat": now,
-        "exp": now + timedelta(minutes=5),
+        "exp": now + TEST_TOKEN_LIFETIME,
     } | claims
     return jwt.encode(payload, key or SIGNING_KEY, algorithm="RS256")
 
@@ -107,12 +111,17 @@ TABLES = (
 
 
 @pytest.fixture(scope="session")
-def rabbitmq_url() -> str:
-    """The Compose broker (`docker compose --profile broker up -d rabbitmq`)."""
+def rabbitmq_url() -> Iterator[str]:
+    """The Compose broker (`docker compose --profile broker up -d rabbitmq`), in a vhost of
+    this run's own, removed at the end."""
     url = os.environ.get("HMS_TEST_RABBITMQ_URL")
     if not url:
         pytest.skip("set HMS_TEST_RABBITMQ_URL to run the RabbitMQ tests")
-    return url
+    try:
+        with private_vhost(url) as private_url:
+            yield private_url
+    except VhostUnavailable as error:
+        pytest.fail(str(error), pytrace=False)
 
 
 @pytest.fixture(scope="session")

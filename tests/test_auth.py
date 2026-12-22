@@ -223,3 +223,11 @@ def test_denied_access_reveals_nothing_and_leaves_no_trace(client):
     drain_outbox_into_audit(client.app)
     trail = client.get("/audit", params={"subject_id": patient["id"]}).json()
     assert [e["event_name"] for e in trail] == ["PatientRegistered"]
+
+
+def test_the_suites_own_tokens_outlast_a_slow_run():
+    """DEFAULT_HEADERS is signed once, at import: a five-minute token expired during a slow
+    PostgreSQL run and failed whatever tests came after."""
+    claims = jwt.decode(make_token("dr.test", ()), options={"verify_signature": False})
+
+    assert claims["exp"] - claims["iat"] >= 3600
