@@ -7,7 +7,8 @@ Records go through the same service layer as the API, so they are validated,
 duplicate-checked and audited exactly like a receptionist's registration.
 
 With `--service`, the records go into that service's own database and their events into
-its outbox, as when the service registers them itself.
+its outbox, as when the service registers them itself. HMS_DATABASE_URL must then name a
+database ending in `_<service>`.
 
 Privacy by design (ADR-0004): a Patient resource is imported only if it carries
 Synthea's own identifier. Anything else, such as a FHIR export from a real
@@ -34,7 +35,7 @@ from hms.modules.patients.schemas import PatientCreate
 from hms.modules.patients.service import PatientService
 from hms.modules.scheduling.schemas import PractitionerCreate
 from hms.modules.scheduling.service import SchedulingService
-from hms.services.app import create_service_bus
+from hms.services.app import create_service_bus, require_own_database
 from hms.shared.db import Database
 from hms.shared.errors import ConflictError
 from hms.shared.events import EventBus
@@ -248,6 +249,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Not found: {args.source}", file=sys.stderr)
         return 2
     settings = Settings()
+    if args.service:
+        try:
+            require_own_database(settings.database_url, args.service)
+        except ValueError as refusal:
+            parser.error(str(refusal))
     bus = create_service_bus(args.service) if args.service else create_event_bus(settings)
     importer = SyntheaImporter(Database(settings.database_url), bus, args.include_deceased, only)
     print(importer.run(args.source, args.limit).summary())

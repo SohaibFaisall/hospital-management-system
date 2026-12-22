@@ -13,7 +13,8 @@ import pytest
 from hms.config import Settings
 from hms.services.app import SERVICES
 
-CONF = (Path(__file__).resolve().parents[1] / "docker" / "gateway" / "ms.conf").read_text()
+GATEWAY_DIR = Path(__file__).resolve().parents[1] / "docker" / "gateway"
+CONF = (GATEWAY_DIR / "ms.conf").read_text()
 
 # `location [modifier] pattern {`, followed by its body up to the matching brace.
 LOCATION = re.compile(
@@ -85,6 +86,72 @@ def test_internal_routes_are_not_exposed(path):
 )
 def test_an_unknown_path_is_not_found(path):
     assert destination(path) == 404
+
+
+# The raw-path guard: nginx picks a location by the normalised path, but the service receives
+# the path as the client sent it, so these spellings must never get as far as a location.
+GUARD = re.compile(
+    r'^    if \(\$request_uri (~\*?) "([^"]*)"\) \{\s*return (\d{3})[^{}]*(?:\{[^{}]*\})?[^{}]*\}',
+    re.M,
+)
+
+
+def guard_status(request_uri: str) -> int | None:
+    """What the server-level guard answers itself, or None if the request goes on."""
+    guards = GUARD.findall(CONF)  # indented once: at server level, before any location
+    assert guards, "the gateway has no raw-path guard on $request_uri"
+    for operator, pattern, status in guards:
+        if re.search(pattern, request_uri, re.I if operator == "~*" else 0):
+            return int(status)
+    return None
+
+
+@pytest.mark.parametrize(
+    "request_uri",
+    [
+        "/patients/../internal/patients/x/exists",
+        "/patients/./x",
+        "/patients/%2e%2e/internal/patients/x/exists",
+        "/patients/%2E%2E/internal",
+        "/patients/.%2e/internal",
+        "/patients/%2E./internal",
+        "/patients/%2e/x",
+        "/patients/..",
+        "/patients/.?q=a",
+        "/patients%2f..%2finternal",
+        "/patients%2F..%2Finternal",
+        "/patients/x%2F",
+        "/patients#/../internal",
+        "/patients%23/x",
+    ],
+)
+def test_a_path_that_nginx_and_the_service_could_read_differently_is_refused(request_uri):
+    assert guard_status(request_uri) == 404
+
+
+@pytest.mark.parametrize(
+    "request_uri",
+    [
+        "/patients",
+        "/patients/abc-123/fhir",
+        "/patients/.hidden",
+        "/patients/...",
+        "/patients?q=..",
+        "/patients?q=a%2Fb",
+        "/patients?q=%23",
+        "/audit?subject_id=a/../b",
+    ],
+)
+def test_an_ordinary_path_and_any_query_pass_the_guard(request_uri):
+    assert guard_status(request_uri) is None
+
+
+@pytest.mark.parametrize("conf", ["m.conf", "ms.conf"])
+def test_both_gateways_give_up_on_connecting_after_the_same_time(conf):
+    """So that the versions behave alike under overload."""
+    text = (GATEWAY_DIR / conf).read_text()
+
+    assert re.findall(r"^\s*proxy_connect_timeout (\S+);", text, re.M) == ["5s"]
 
 
 @pytest.mark.parametrize("name", SERVICES)

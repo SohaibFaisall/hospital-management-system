@@ -9,6 +9,7 @@ records does so over HTTP.
 from collections.abc import Sequence
 
 from fastapi import APIRouter, FastAPI
+from sqlalchemy import make_url
 
 from hms.config import Settings
 from hms.services.http_directory import HttpDirectory
@@ -34,6 +35,20 @@ def service_tables(name: str) -> set[str]:
     if not owned:
         raise RuntimeError(f"No model of {models} is mapped: import it first")
     return owned | {OutboxMessage.__tablename__}
+
+
+def require_own_database(url: str, service: str) -> None:
+    """Refuse a database whose name is not this service's, such as the monolith's `hms`,
+    which `.env.example` points HMS_DATABASE_URL at. For the tools that write to a
+    service's database: its migrations and the importer. The message names no password."""
+    parsed = make_url(url)
+    # libpq lets a `dbname` query parameter override the name in the path.
+    database = parsed.query.get("dbname", parsed.database) or ""
+    if not database.endswith(f"_{service}"):
+        raise ValueError(
+            f"Refusing to write to database {database!r} for the {service} service: "
+            f"its name must end in _{service}"
+        )
 
 
 def create_service_bus(name: str) -> EventBus:

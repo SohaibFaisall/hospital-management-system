@@ -180,7 +180,7 @@ def test_only_patients_skips_practitioners(client, tmp_path):
 def service_database(tmp_path: Path, service: str, monkeypatch) -> Database:
     """A database holding only that service's tables, so a subscriber that does not belong
     there (the audit log, billing) fails for want of its table."""
-    url = f"sqlite:///{(tmp_path / f'{service}.db').as_posix()}"
+    url = f"sqlite:///{(tmp_path / f'hms_{service}').as_posix()}"
     database = Database(url)
     tables = [Base.metadata.tables[name] for name in service_tables(service)]
     Base.metadata.create_all(database.engine, tables=tables)
@@ -239,6 +239,25 @@ def test_a_service_cannot_import_the_other_services_records(source, service, onl
         main(["--service", service, "--only", only, str(source)])
 
     assert f"--service {service}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["hms", "hms_scheduling", "hms_patients?dbname=hms"])
+def test_a_service_import_into_a_database_that_is_not_its_own_is_refused(
+    source, tmp_path, monkeypatch, capsys, target
+):
+    """`.env.example` points HMS_DATABASE_URL at the monolith's `hms`: a run on the host
+    must not write there."""
+    monkeypatch.chdir(tmp_path)  # no .env here
+    # Port 1 answers nothing, so a regressed guard fails to connect and touches no data.
+    monkeypatch.setenv("HMS_DATABASE_URL", f"postgresql+psycopg://hms:s3cret@127.0.0.1:1/{target}")
+
+    with pytest.raises(SystemExit) as refused:
+        main(["--service", "patients", str(source)])
+
+    error = capsys.readouterr().err
+    assert refused.value.code != 0
+    assert "Refusing" in error and "_patients" in error
+    assert "s3cret" not in error
 
 
 def test_without_a_service_the_monoliths_import_is_unchanged(tmp_path, source, monkeypatch):

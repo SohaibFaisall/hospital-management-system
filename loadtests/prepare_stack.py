@@ -15,10 +15,12 @@ that it has fetched Keycloak's signing keys before anything is measured.
 
 In order: every version's application services and gateways are stopped, so nothing publishes
 or consumes and two monoliths never both answer to `monolith`; `db` is started if it is not
-running; the databases are recreated; the broker's
-queues are emptied, because messages outlive the database they were written from; the schema
-is migrated; this version's services are started; the data is imported; and, with background
-audit, the script waits until every outbox event has its audit entry.
+running; a version that needs the broker starts it and checks that it accepts today's queue
+arguments, before anything is dropped; the databases are recreated; the broker's queues are
+emptied, because messages outlive the database they were written from; the schema is
+migrated; this version's services are started; the data is imported, which must load at least
+one patient; and, with background audit, the script waits until every outbox event has its
+audit entry.
 
 A version maps to its databases, its services, its migration step and its import step, so
 adding a version means adding one entry to VERSIONS.
@@ -35,10 +37,9 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NoReturn
 
 import pika
-from pika.exceptions import AMQPError
+from pika.exceptions import AMQPError, ChannelClosedByBroker
 
 from hms.services.app import SERVICES
 from hms.shared import topology
@@ -90,7 +91,7 @@ class Version:
     databases: tuple[Database, ...]
     migrate: Callable[[], None]
     load: Callable[[], str]  # returns the importer's report
-    services: tuple[str, ...]  # started after the reset; empty until the version is wired up
+    services: tuple[str, ...]  # started after the reset
     health: tuple[str, ...]  # URLs that all answer 200 once the stack serves requests
     settle: Callable[[], None] | None = None  # waits for background work the import started
     needs_broker: bool = False
@@ -144,17 +145,44 @@ def broker_is_running() -> bool:
     return bool(result.stdout.strip())
 
 
-def purge_broker_queues() -> None:
-    # Over AMQP, not `rabbitmqctl`: that starts a second Erlang VM inside the broker's
-    # 0.3 CPU and takes about a minute per call.
+class OldTopology(Exception):
+    """The broker holds a queue or exchange declared with other arguments."""
+
+
+def with_broker(action: Callable[[pika.adapters.blocking_connection.BlockingChannel], None]):
+    """Run `action` on a channel to a broker that has the whole topology declared."""
     connection = pika.BlockingConnection(pika.URLParameters(BROKER_URL))
     try:
         channel = connection.channel()
-        topology.declare(channel)  # a new broker has no queues yet
-        for queue in BROKER_QUEUES:
-            channel.queue_purge(queue)
+        try:
+            topology.declare(channel)  # a new broker has no queues yet
+        except ChannelClosedByBroker as error:
+            if error.reply_code != 406:  # PRECONDITION_FAILED
+                raise
+            raise OldTopology(
+                f"The broker holds an older topology (406 {error.reply_text}). "
+                "See the one-time step in src/hms/shared/topology.py."
+            ) from error
+        action(channel)
     finally:
         connection.close()
+
+
+def check_broker_topology() -> None:
+    try:
+        with_broker(lambda channel: None)
+    except OldTopology as error:
+        raise SystemExit(str(error)) from None
+
+
+def purge_broker_queues() -> None:
+    # Over AMQP, not `rabbitmqctl`: that starts a second Erlang VM inside the broker's
+    # 0.3 CPU and takes about a minute per call.
+    def purge(channel: pika.adapters.blocking_connection.BlockingChannel) -> None:
+        for queue in BROKER_QUEUES:
+            channel.queue_purge(queue)
+
+    with_broker(purge)
 
 
 def exec_in(service: str, *command: str) -> str:
@@ -195,6 +223,15 @@ def load_services() -> str:
         exec_in(name, "python", "-m", "hms.tools.synthea_import", "--service", name, SYNTHEA_MOUNT)
         for name in ("patients", "scheduling")
     )
+
+
+def require_patients(report: str) -> None:
+    """A measurement on an empty database would look fast and mean nothing."""
+    imported = re.findall(r"^Patients imported:\s+(\d+)", report, re.M)
+    if not any(int(count) for count in imported):
+        raise SystemExit(
+            "The import loaded no patients. Check the report above and the SYNTHEA_DIR folder."
+        )
 
 
 def wait_healthy(url: str, seconds: float = HEALTH_TIMEOUT_SECONDS) -> None:
@@ -294,13 +331,6 @@ def wait_for_services_audit() -> None:
         time.sleep(SETTLE_POLL_SECONDS)
 
 
-def not_yet(version: str) -> Callable[[], NoReturn]:
-    def step() -> NoReturn:
-        raise SystemExit(f"Version {version} is not wired up yet")
-
-    return step
-
-
 GATEWAY_HEALTH = (f"{GATEWAY}/health",)
 # The gateway's own /health says nothing about the services, so ask each of them.
 SERVICES_HEALTH = tuple(f"{GATEWAY}/health/{name}" for name in SERVICES)
@@ -345,22 +375,23 @@ def main() -> int:
     parser.add_argument("--version", required=True, choices=sorted(VERSIONS))
     version = VERSIONS[parser.parse_args().version]
 
-    if not version.services:
-        not_yet(version.profile)()
     refuse_protected(*version.databases)  # all of them, before anything is stopped
 
     print("--- stopping the application services", flush=True)
     stop_app_services()
     compose("up", "-d", "--wait", "db")  # the reset runs in it
+    if version.needs_broker:
+        compose("--profile", version.profile, "up", "-d", "--wait", "rabbitmq")
+        check_broker_topology()  # before anything is dropped
     for database in version.databases:
         print(f"--- recreating {database.name}", flush=True)
         recreate_database(database)
-    if version.needs_broker:
-        compose("--profile", version.profile, "up", "-d", "--wait", "rabbitmq")
     if broker_is_running():
         print("--- emptying the broker's queues", flush=True)
         try:
             purge_broker_queues()
+        except OldTopology as error:  # only M-sync gets here: the others were checked
+            print(f"    skipped. {error}", flush=True)
         except AMQPError as error:
             if version.needs_broker:
                 raise
@@ -372,7 +403,9 @@ def main() -> int:
     for url in version.health:
         wait_healthy(url)
     print("--- importing Synthea (about 4 minutes)", flush=True)
-    print(version.load(), flush=True)
+    report = version.load()
+    print(report, flush=True)
+    require_patients(report)
     if version.settle:
         print("--- waiting for the background audit to catch up", flush=True)
         version.settle()

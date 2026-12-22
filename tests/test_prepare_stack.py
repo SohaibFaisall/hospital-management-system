@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pika
 import pytest
-from pika.exceptions import AMQPConnectionError
+from pika.exceptions import AMQPConnectionError, ChannelClosedByBroker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loadtests"))
 
@@ -38,7 +38,9 @@ class FakeCompose:
         unrecorded: int = 0,
         outboxes: dict[str, list[str]] | None = None,  # database -> event ids
         audited: list[list[str]] | None = None,  # what the audit log holds, poll by poll
+        patients: int = 1000,  # how many the Synthea folder gives the patients' importer
     ) -> None:
+        self.patients = patients
         self.broker_running = broker_running
         self.unrecorded = unrecorded
         self.outboxes = outboxes or {}
@@ -59,6 +61,10 @@ class FakeCompose:
             assert args[args.index("-d") + 1] == "hms_audit"
             ids = self.audited.pop(0) if len(self.audited) > 1 else self.audited[0]
             out = "".join(f"{i}\n" for i in ids)
+        elif "hms.tools.synthea_import" in call:
+            # The scheduling service imports practitioners only, so it always reports none.
+            found = 0 if "--service scheduling" in call else self.patients
+            out = f"Files read:              3\nPatients imported:       {found}\n"
         return subprocess.CompletedProcess(args, 0, out, "")
 
     def index(self, fragment: str) -> int:
@@ -68,22 +74,34 @@ class FakeCompose:
 class FakeBroker:
     """Stands in for pika.BlockingConnection; purges are logged with the compose calls."""
 
-    def __init__(self, fake: FakeCompose, *, reachable: bool = True) -> None:
+    def __init__(
+        self, fake: FakeCompose, *, reachable: bool = True, refusal: Exception | None = None
+    ) -> None:
         self.fake = fake
         self.reachable = reachable
+        self.refusal = refusal  # what the broker answers to a queue declaration
 
     def __call__(self, parameters):
         if not self.reachable:
             raise AMQPConnectionError("still booting")
         connection = MagicMock()
+        connection.channel.return_value.queue_declare.side_effect = self.refusal
         connection.channel.return_value.queue_purge.side_effect = lambda name: (
             self.fake.calls.append(f"purge {name}")
         )
         return connection
 
 
-def prepare(monkeypatch, version: str, fake: FakeCompose, *, reachable: bool = True) -> int:
-    monkeypatch.setattr(pika, "BlockingConnection", FakeBroker(fake, reachable=reachable))
+def prepare(
+    monkeypatch,
+    version: str,
+    fake: FakeCompose,
+    *,
+    reachable: bool = True,
+    refusal: Exception | None = None,
+) -> int:
+    broker = FakeBroker(fake, reachable=reachable, refusal=refusal)
+    monkeypatch.setattr(pika, "BlockingConnection", broker)
     monkeypatch.setattr(prepare_stack, "compose", fake)
     monkeypatch.setattr(
         prepare_stack, "wait_healthy", lambda url: fake.calls.append(f"healthy {url}")
@@ -148,17 +166,6 @@ def test_m_async_fails_clearly_when_events_never_get_an_audit_entry(monkeypatch)
     assert "3 outbox events still have no audit entry" in str(failed.value)
 
 
-def test_a_version_that_is_not_wired_up_touches_nothing(monkeypatch):
-    fake = FakeCompose(broker_running=True)
-    unwired = replace(prepare_stack.VERSIONS["ms"], services=())
-    monkeypatch.setitem(prepare_stack.VERSIONS, "ms", unwired)
-
-    with pytest.raises(SystemExit):
-        prepare(monkeypatch, "ms", fake)
-
-    assert fake.calls == []
-
-
 def test_ms_migrates_each_service_database_as_its_own_role(monkeypatch):
     """Each in its service's own container, whose HMS_DATABASE_URL is that service's database
     and role (tests/test_compose_stacks.py), so no password is on the command line."""
@@ -172,6 +179,46 @@ def test_ms_migrates_each_service_database_as_its_own_role(monkeypatch):
         f" alembic -c alembic_services.ini -x service={name} upgrade head"
         for name in ("patients", "scheduling", "admissions", "billing", "audit")
     ]
+
+
+OLD_ARGUMENTS = ChannelClosedByBroker(
+    406, "PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-exchange' for queue 'audit.all'"
+)
+
+
+@pytest.mark.parametrize("version", ["m-async", "ms"])
+def test_an_old_queue_is_reported_before_any_database_is_dropped(monkeypatch, version):
+    fake = FakeCompose(broker_running=True)
+
+    with pytest.raises(SystemExit) as failed:
+        prepare(monkeypatch, version, fake, refusal=OLD_ARGUMENTS)
+
+    message = str(failed.value)
+    assert "src/hms/shared/topology.py" in message
+    assert "audit.all" in message and "406" in message
+    assert not [c for c in fake.calls if "DROP DATABASE" in c or "alembic" in c]
+
+
+def test_m_sync_reports_an_old_queue_as_that_and_carries_on(monkeypatch, capsys):
+    fake = FakeCompose(broker_running=True)
+
+    assert prepare(monkeypatch, "m-sync", fake, refusal=OLD_ARGUMENTS) == 0
+
+    output = capsys.readouterr().out
+    assert "src/hms/shared/topology.py" in output
+    assert "does not answer" not in output
+
+
+@pytest.mark.parametrize("version", ["m-sync", "m-async", "ms"])
+def test_an_import_that_loads_no_patients_fails(monkeypatch, capsys, version):
+    fake = FakeCompose(broker_running=True, patients=0)
+
+    with pytest.raises(SystemExit, match="no patients"):
+        prepare(monkeypatch, version, fake)
+
+    output = capsys.readouterr().out
+    assert "Ready." not in output
+    assert "Patients imported:       0" in output  # the importer's report still shows why
 
 
 @pytest.mark.parametrize("protected", sorted(prepare_stack.PROTECTED_DATABASES))
