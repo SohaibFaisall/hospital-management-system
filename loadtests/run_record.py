@@ -51,7 +51,7 @@ SAMPLE_SECONDS = 5.0
 # Part of the measurement, by the start of the program's name.
 MEASUREMENT = ("com.docker", "docker", "vmmem", "python", "typeperf")
 # Windows' own work, which carries the measured system's network, disk and memory.
-WINDOWS = ("System", "MemCompression", "Idle", "Registry", "Secure System")
+WINDOWS = ("System", "Memory Compression", "MemCompression", "Idle", "Registry", "Secure System")
 
 Sample = tuple[float, dict[tuple[int, int], tuple[str, float]]]
 
@@ -112,7 +112,7 @@ def outside_load(samples: list[Sample]) -> dict[str, Any]:
         for name, seconds in used.items():
             total[name] = total.get(name, 0.0) + seconds
         other.append(other[-1] + sum(s for n, s in used.items() if is_other(n)))
-        windows.append(windows[-1] + sum(s for n, s in used.items() if n in WINDOWS[:2]))
+        windows.append(windows[-1] + sum(s for n, s in used.items() if n in WINDOWS[:3]))
     mean = 100 * other[-1] / times[-1]
     busiest = mean if times[-1] < WINDOW_SECONDS else 0.0
     for i, start in enumerate(times):

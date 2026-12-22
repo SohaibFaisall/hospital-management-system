@@ -75,7 +75,9 @@ def test_a_burst_as_long_as_a_step_is_not_hidden_by_the_mean():
     assert not load["valid"]
 
 
-@pytest.mark.parametrize("name", ["com.docker.sailor.exe", "python.exe", "System", "vmmemWSL"])
+@pytest.mark.parametrize(
+    "name", ["com.docker.sailor.exe", "python.exe", "System", "Memory Compression", "vmmemWSL"]
+)
 def test_the_measurement_and_windows_itself_are_not_other_programs(name):
     load = run_record.outside_load(samples(*[5.0] * 24, name=name))
 
