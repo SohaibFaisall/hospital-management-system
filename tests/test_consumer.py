@@ -519,3 +519,15 @@ def test_a_column_missing_from_the_schema_does_not_dead_letter_the_event(db, pos
 
     with pytest.raises(StorageUnavailable):
         consumer_for(db, handler).process(event_codec.encode(registered()))
+
+
+@pytest.mark.parametrize("failures", [1024, 1_000_000])
+def test_the_back_off_stays_capped_after_a_very_long_outage(db, monkeypatch, failures):
+    consumer = consumer_for(db, audit.record_event)
+    waits: list[float] = []
+    monkeypatch.setattr(consumer._stop, "wait", waits.append)
+    consumer._failures = failures  # the next failure would need 2 ** failures as a float
+
+    consumer._back_off()
+
+    assert waits == [2.0]

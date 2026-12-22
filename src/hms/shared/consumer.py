@@ -175,7 +175,8 @@ class Consumer:
 
     def _back_off(self) -> None:
         self._failures += 1
-        self._stop.wait(min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (self._failures - 1)))
+        # The exponent is capped too: 2 ** 1024 overflows a float.
+        self._stop.wait(min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** min(self._failures - 1, 10)))
 
     def stop(self) -> None:
         self._stop.set()

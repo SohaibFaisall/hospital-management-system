@@ -6,8 +6,9 @@ Guarantees (at-least-once, ordered per database):
   If the process dies between the confirm and the commit the row is published again, so
   consumers must ignore an `event_id` they have already handled (`message_id` carries it).
 - Only one relay per database publishes: the leader holds a PostgreSQL advisory lock on a
-  dedicated connection for as long as it leads. The others do nothing until it is released
-  (`stop()`, or the connection or process dying).
+  dedicated connection for as long as it leads. The others only ask for that lock, every
+  `FOLLOWER_POLL_SECONDS`, and one takes over once it is released (`stop()`, or the
+  connection or process dying).
 - Broker or database trouble is logged and retried with back-off capped at 2 s; it never
   escapes the background thread. Any round that finishes without trouble, even one with
   nothing to send, ends the back-off.
@@ -36,6 +37,7 @@ EXCHANGE = topology.EXCHANGE
 DEAD_EXCHANGE = topology.DEAD_EXCHANGE
 LEADER_LOCK = "hms.relay"
 MAX_BACKOFF_SECONDS = 2.0
+FOLLOWER_POLL_SECONDS = 1.0  # how often a relay without the leader lock asks for it
 BLOCKED_CONNECTION_TIMEOUT_SECONDS = 10
 _BROKER_ERRORS = (AMQPError, OSError)
 
@@ -62,6 +64,7 @@ class Relay:
         self._connection: pika.BlockingConnection | None = None
         self._channel: pika.adapters.blocking_connection.BlockingChannel | None = None
         self._failures = 0
+        self._following = False  # another relay held the leader lock in the last round
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -105,7 +108,10 @@ class Relay:
 
     def _delay(self, sent: int) -> float:
         if self._failures:
-            return min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** (self._failures - 1))
+            # The exponent is capped too: 2 ** 1024 overflows a float.
+            return min(MAX_BACKOFF_SECONDS, 0.1 * 2 ** min(self._failures - 1, 10))
+        if self._following:
+            return FOLLOWER_POLL_SECONDS
         return 0.0 if sent else self.poll_interval
 
     # -- one round -------------------------------------------------------------------
@@ -113,7 +119,8 @@ class Relay:
     def drain_once(self) -> int:
         """Publish up to `batch` unsent rows. Returns how many were sent and confirmed."""
         with self._drain_lock:
-            if not self._is_leader():
+            self._following = not self._is_leader()
+            if self._following:
                 self._failures = 0
                 return 0
             with self.database.session_factory() as session, session.begin():

@@ -274,14 +274,17 @@ def test_a_row_is_marked_sent_only_when_the_broker_confirmed_it(database):
     relay = Relay(database, CLOSED_PORT_URL)
     relay._open_channel = lambda: channel
 
-    assert relay.drain_once() == 2  # the third publish was nacked
-    assert channel.published == event_ids[:2]
-    with database.session_factory() as session:
-        sent = [row.event_id for row in session.scalars(select(OutboxMessage)) if row.sent_at]
-    assert sent == event_ids[:2]
+    try:
+        assert relay.drain_once() == 2  # the third publish was nacked
+        assert channel.published == event_ids[:2]
+        with database.session_factory() as session:
+            sent = [row.event_id for row in session.scalars(select(OutboxMessage)) if row.sent_at]
+        assert sent == event_ids[:2]
 
-    assert relay.drain_once() == 3  # the retry continues where it stopped, in order
-    assert channel.published == event_ids
+        assert relay.drain_once() == 3  # the retry continues where it stopped, in order
+        assert channel.published == event_ids
+    finally:
+        relay.stop()  # or the leader lock outlives the test
 
 
 def test_connection_errors_are_not_raised_from_the_loop(database):
@@ -359,6 +362,75 @@ def test_an_empty_round_resets_the_failure_count(database):
     relay = Relay(database, CLOSED_PORT_URL)
     relay._failures = 4  # e.g. a keep-alive failed while idle
 
-    assert relay.drain_once() == 0  # nothing to send, nothing went wrong
+    try:
+        assert relay.drain_once() == 0  # nothing to send, nothing went wrong
+    finally:
+        relay.stop()  # or the leader lock outlives the test
 
     assert relay._failures == 0
+
+
+@pytest.mark.parametrize("failures", [1025, 1_000_000])
+def test_the_back_off_stays_capped_after_a_very_long_outage(database, failures):
+    relay = Relay(database, CLOSED_PORT_URL)
+    relay._failures = failures  # 0.1 * 2 ** 1024 no longer fits in a float
+
+    assert relay._delay(0) == 2.0
+
+
+# --- Followers (the relays that do not hold the leader lock) ----------------------
+
+
+def wait_until(condition, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return condition()
+
+
+def test_a_follower_asks_for_the_lock_about_once_a_second_and_stops_promptly(database):
+    asked: list[float] = []
+    relay = Relay(database, CLOSED_PORT_URL, poll_interval_ms=10)
+    relay._is_leader = lambda: bool(asked.append(time.monotonic()))  # never the leader
+    relay.start()
+    try:
+        assert wait_until(lambda: len(asked) >= 2)
+        assert 0.8 <= asked[1] - asked[0] <= 1.6  # not the leader's 10 ms
+    finally:
+        started = time.monotonic()
+        relay.stop()  # in the middle of the follower's wait
+    assert time.monotonic() - started < 0.5
+
+
+def test_the_leader_keeps_the_configured_poll_interval(database):
+    rounds: list[int] = []
+    relay = Relay(database, CLOSED_PORT_URL, poll_interval_ms=10)
+    relay._is_leader = lambda: not rounds.append(1)  # always the leader, nothing to send
+    relay.start()
+    try:
+        assert wait_until(lambda: len(rounds) >= 10)  # at the follower's pace: 9 s
+    finally:
+        relay.stop()
+
+
+def test_a_follower_takes_over_after_the_leader_stops(database, postgres_url):
+    if not postgres_url:
+        pytest.skip("leader election uses a PostgreSQL advisory lock")
+    channel = FlakyChannel(fail_on=None)  # confirms everything: no broker needed
+    leader = Relay(database, CLOSED_PORT_URL)
+    follower = Relay(database, CLOSED_PORT_URL)
+    leader._open_channel = follower._open_channel = lambda: channel
+    try:
+        leader.start()
+        first = write_events(database, 1)
+        assert wait_until(lambda: unsent_count(database) == 0)  # the leader holds the lock
+        follower.start()
+        time.sleep(0.3)
+        leader.stop()
+        second = write_events(database, 1)
+
+        assert wait_until(lambda: unsent_count(database) == 0, timeout=4.0)
+    finally:
+        leader.stop()
+        follower.stop()
+    assert channel.published == first + second
