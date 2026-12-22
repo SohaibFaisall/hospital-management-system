@@ -3,10 +3,45 @@
 #   docker compose --profile m-sync up -d --build     the monolith behind the gateway
 #   docker compose --profile m-async up -d --build    the same, with the audit written in the
 #                                                     background: RabbitMQ and an audit worker
+#   docker compose --profile ms up -d --build         the microservices: five services, a billing
+#                                                     and an audit worker, RabbitMQ and a gateway
 #   docker compose --profile broker up -d rabbitmq    RabbitMQ alone, for the broker tests
+# Run one of m-sync, m-async and ms at a time: they share port 8100 and the broker's queues.
+# loadtests/prepare_stack.py --version <profile> stops the others and resets that one's data.
 # The application tier has an equal CPU/memory budget in every profile (tests/test_compose_budget.py).
 # Credentials here are for local development only; never reuse them anywhere else.
 name: hms
+
+# What the containers of the microservices share. Each adds its own database URL and role, so
+# no container holds another service's credentials.
+x-ms-broker: &ms-broker
+  HMS_RABBITMQ_URL: amqp://hms:hms_local_dev@rabbitmq:5672/
+x-ms-oidc: &ms-oidc
+  HMS_OIDC_ISSUER: http://127.0.0.1:8080/realms/hms
+  HMS_OIDC_JWKS_URL: http://keycloak:8080/realms/hms/protocol/openid-connect/certs
+
+# A relay publishes outbox rows and a worker finishes its message before stopping: each is
+# bounded at about 20 s, and Docker kills after 10 s unless told otherwise.
+x-ms-container: &ms-container
+  build: .
+  image: hms:dev
+  profiles: [ms]
+  stop_grace_period: 30s
+  restart: unless-stopped
+
+# One uvicorn worker each; the outbox relay runs inside it.
+x-ms-api: &ms-api
+  <<: *ms-container
+  depends_on:
+    db: {condition: service_healthy}
+    keycloak: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+
+x-ms-worker: &ms-worker
+  <<: *ms-container
+  depends_on:
+    db: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
 
 services:
   db:
@@ -121,6 +156,7 @@ services:
       db: {condition: service_healthy}
       keycloak: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
+    stop_grace_period: 30s  # the outbox relay: see x-ms-container above
     deploy:
       resources:
         limits: {cpus: "2.2", memory: 1344M}
@@ -135,7 +171,7 @@ services:
     depends_on:
       db: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
-    stop_grace_period: 15s
+    stop_grace_period: 30s
     deploy:
       resources:
         limits: {cpus: "0.3", memory: 256M}
@@ -156,11 +192,110 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
-      start_period: 300s  # a cold start on 0.3 CPU takes minutes; success ends it early
+      start_period: 300s  # a cold start on 0.3 CPU was measured at 55 s; success ends it early
     deploy:
       resources:
         limits: {cpus: "0.3", memory: 384M}
     restart: unless-stopped
+
+  # --- The microservices (profile ms) ---------------------------------------------------
+  # The same budget as each monolith profile: 3.0 CPUs and 2048 MB with rabbitmq above.
+  # The split follows dry runs at 150 staff: patients, admissions and ms-audit-worker are the
+  # CPU-bound ones, audit and scheduling idle, and at 320 MB the import made patients swap.
+
+  ms-gateway:
+    image: nginx:1.27-alpine
+    profiles: [ms]
+    ports:
+      - "127.0.0.1:8100:80"
+    volumes:
+      - ./docker/gateway/ms.conf:/etc/nginx/conf.d/default.conf:ro
+    # No depends_on: upstreams are resolved per request.
+    deploy:
+      resources:
+        limits: {cpus: "0.1", memory: 64M}
+    restart: unless-stopped
+
+  patients:
+    <<: *ms-api
+    command: ["uvicorn", "hms.services.patients:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      <<: [*ms-broker, *ms-oidc]
+      HMS_DATABASE_URL: postgresql+psycopg://hms_patients:hms_patients_local_dev@db:5432/hms_patients
+    volumes:
+      - ${SYNTHEA_DIR:-./output/fhir}:/synthea:ro
+    deploy:
+      resources:
+        limits: {cpus: "0.7", memory: 480M}
+
+  scheduling:
+    <<: *ms-api
+    command: ["uvicorn", "hms.services.scheduling:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      <<: [*ms-broker, *ms-oidc]
+      HMS_DATABASE_URL: postgresql+psycopg://hms_scheduling:hms_scheduling_local_dev@db:5432/hms_scheduling
+    volumes:
+      - ${SYNTHEA_DIR:-./output/fhir}:/synthea:ro
+    deploy:
+      resources:
+        limits: {cpus: "0.3", memory: 256M}
+
+  admissions:
+    <<: *ms-api
+    command: ["uvicorn", "hms.services.admissions:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      <<: [*ms-broker, *ms-oidc]
+      HMS_DATABASE_URL: postgresql+psycopg://hms_admissions:hms_admissions_local_dev@db:5432/hms_admissions
+    deploy:
+      resources:
+        limits: {cpus: "0.6", memory: 224M}
+
+  billing:
+    <<: *ms-api
+    command: ["uvicorn", "hms.services.billing:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      <<: [*ms-broker, *ms-oidc]
+      HMS_DATABASE_URL: postgresql+psycopg://hms_billing:hms_billing_local_dev@db:5432/hms_billing
+    deploy:
+      resources:
+        limits: {cpus: "0.3", memory: 192M}
+
+  audit:
+    <<: *ms-api
+    command: ["uvicorn", "hms.services.audit:create_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      <<: [*ms-broker, *ms-oidc]
+      HMS_DATABASE_URL: postgresql+psycopg://hms_audit:hms_audit_local_dev@db:5432/hms_audit
+    deploy:
+      resources:
+        limits: {cpus: "0.2", memory: 192M}
+
+  billing-worker:
+    # Exactly one replica, so a patient's events are billed in order.
+    <<: *ms-worker
+    command: ["python", "-m", "hms.worker", "billing"]
+    environment:
+      <<: *ms-broker
+      HMS_DATABASE_URL: postgresql+psycopg://hms_billing:hms_billing_local_dev@db:5432/hms_billing
+    deploy:
+      resources:
+        limits: {cpus: "0.2", memory: 128M}
+
+  ms-audit-worker:
+    # `audit-worker` is M-async's, on the monolith's database.
+    <<: *ms-worker
+    command: ["python", "-m", "hms.worker", "audit"]
+    environment:
+      <<: *ms-broker
+      HMS_DATABASE_URL: postgresql+psycopg://hms_audit:hms_audit_local_dev@db:5432/hms_audit
+    deploy:
+      resources:
+        limits: {cpus: "0.3", memory: 128M}
 
 volumes:
   pgdata:

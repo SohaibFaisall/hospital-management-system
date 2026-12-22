@@ -1,7 +1,12 @@
 """`loadtests/prepare_stack.py`: the order in which a stack is reset, with Docker faked."""
 
+import io
+import json
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -26,9 +31,18 @@ QUEUES = [
 class FakeCompose:
     """Records every `docker compose` call and answers the ones that are read."""
 
-    def __init__(self, *, broker_running: bool, unrecorded: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        broker_running: bool,
+        unrecorded: int = 0,
+        outboxes: dict[str, list[str]] | None = None,  # database -> event ids
+        audited: list[list[str]] | None = None,  # what the audit log holds, poll by poll
+    ) -> None:
         self.broker_running = broker_running
         self.unrecorded = unrecorded
+        self.outboxes = outboxes or {}
+        self.audited = list(audited or [[]])
         self.calls: list[str] = []
 
     def __call__(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -39,6 +53,12 @@ class FakeCompose:
             out = "abc123\n" if self.broker_running else ""
         elif "NOT EXISTS" in call:
             out = f"{self.unrecorded}\n"
+        elif "SELECT event_id FROM outbox" in call:
+            out = "".join(f"{i}\n" for i in self.outboxes.get(args[args.index("-d") + 1], []))
+        elif "SELECT event_id FROM audit_log" in call:
+            assert args[args.index("-d") + 1] == "hms_audit"
+            ids = self.audited.pop(0) if len(self.audited) > 1 else self.audited[0]
+            out = "".join(f"{i}\n" for i in ids)
         return subprocess.CompletedProcess(args, 0, out, "")
 
     def index(self, fragment: str) -> int:
@@ -65,7 +85,10 @@ class FakeBroker:
 def prepare(monkeypatch, version: str, fake: FakeCompose, *, reachable: bool = True) -> int:
     monkeypatch.setattr(pika, "BlockingConnection", FakeBroker(fake, reachable=reachable))
     monkeypatch.setattr(prepare_stack, "compose", fake)
-    monkeypatch.setattr(prepare_stack, "wait_healthy", lambda url: None)
+    monkeypatch.setattr(
+        prepare_stack, "wait_healthy", lambda url: fake.calls.append(f"healthy {url}")
+    )
+    monkeypatch.setattr(prepare_stack, "warm_up_services", lambda: fake.calls.append("warm up"))
     monkeypatch.setattr(sys, "argv", ["prepare_stack.py", "--version", version])
     return prepare_stack.main()
 
@@ -127,6 +150,8 @@ def test_m_async_fails_clearly_when_events_never_get_an_audit_entry(monkeypatch)
 
 def test_a_version_that_is_not_wired_up_touches_nothing(monkeypatch):
     fake = FakeCompose(broker_running=True)
+    unwired = replace(prepare_stack.VERSIONS["ms"], services=())
+    monkeypatch.setitem(prepare_stack.VERSIONS, "ms", unwired)
 
     with pytest.raises(SystemExit):
         prepare(monkeypatch, "ms", fake)
@@ -135,15 +160,16 @@ def test_a_version_that_is_not_wired_up_touches_nothing(monkeypatch):
 
 
 def test_ms_migrates_each_service_database_as_its_own_role(monkeypatch):
+    """Each in its service's own container, whose HMS_DATABASE_URL is that service's database
+    and role (tests/test_compose_stacks.py), so no password is on the command line."""
     fake = FakeCompose(broker_running=False)
     monkeypatch.setattr(prepare_stack, "compose", fake)
 
     prepare_stack.VERSIONS["ms"].migrate()
 
     assert fake.calls == [
-        "--profile m-sync run --rm --no-deps -T"
-        f" -e HMS_DATABASE_URL=postgresql+psycopg://hms_{name}:hms_{name}_local_dev@db:5432/hms_{name}"
-        f" monolith alembic -c alembic_services.ini -x service={name} upgrade head"
+        f"--profile ms run --rm --no-deps -T {name}"
+        f" alembic -c alembic_services.ini -x service={name} upgrade head"
         for name in ("patients", "scheduling", "admissions", "billing", "audit")
     ]
 
@@ -183,3 +209,152 @@ def test_a_failed_command_is_reported_without_database_passwords(monkeypatch):
     assert "local_dev" not in message
     assert "postgresql+psycopg://hms_billing:***@db:5432/hms_billing" in message
     assert "amqp://hms:***@rabbitmq:5672/ refused" in message
+
+
+# --- The MS version ---------------------------------------------------------------
+
+SERVICE_NAMES = ("patients", "scheduling", "admissions", "billing", "audit")
+STOP_EVERYTHING = (
+    "--profile m-sync --profile m-async --profile ms stop monolith monolith-async audit-worker"
+    " patients scheduling admissions billing audit billing-worker ms-audit-worker"
+    " gateway ms-gateway"
+)
+
+
+@pytest.mark.parametrize("version", ["m-sync", "m-async", "ms"])
+def test_every_version_is_stopped_and_the_database_started_before_any_reset(monkeypatch, version):
+    fake = FakeCompose(broker_running=True)
+
+    assert prepare(monkeypatch, version, fake) == 0
+
+    assert fake.index(STOP_EVERYTHING) < fake.index("DROP DATABASE")
+    assert fake.index("up -d --wait db") < fake.index("DROP DATABASE")
+
+
+def test_ms_recreates_migrates_starts_imports_settles_and_warms_up_in_order(monkeypatch):
+    fake = FakeCompose(
+        broker_running=True,
+        outboxes={"hms_patients": ["p1"]},
+        audited=[["p1"]],
+    )
+
+    assert prepare(monkeypatch, "ms", fake) == 0
+
+    order = [
+        fake.index(STOP_EVERYTHING),
+        fake.index('DROP DATABASE IF EXISTS "hms_patients"'),
+        fake.index("purge billing.admissions"),
+        fake.index("run --rm --no-deps -T patients alembic"),
+        fake.index(
+            "--profile ms up -d patients scheduling admissions billing audit"
+            " billing-worker ms-audit-worker ms-gateway"
+        ),
+        *(fake.index(f"healthy http://127.0.0.1:8100/health/{n}") for n in SERVICE_NAMES),
+        fake.index(
+            "exec -T patients python -m hms.tools.synthea_import --service patients /synthea"
+        ),
+        fake.index(
+            "exec -T scheduling python -m hms.tools.synthea_import --service scheduling /synthea"
+        ),
+        fake.index("SELECT event_id FROM audit_log"),
+        fake.index("warm up"),
+    ]
+    assert order == sorted(order)
+    dropped = [c.split('"')[1] for c in fake.calls if "DROP DATABASE" in c]
+    assert dropped == [f"hms_{n}" for n in SERVICE_NAMES]
+    assert not any("hms_mono" in c for c in fake.calls)
+
+
+def test_ms_waits_until_each_outbox_event_has_its_audit_entry(monkeypatch, capsys):
+    # The audit log holds more entries than the outboxes hold events from the start: only
+    # comparing ids shows that `a1` is still missing in the first two polls.
+    fake = FakeCompose(
+        broker_running=True,
+        outboxes={"hms_patients": ["p1"], "hms_admissions": ["a1"]},
+        audited=[["p1", "other", "more"], ["p1", "other", "more"], ["p1", "a1", "other"]],
+    )
+    monkeypatch.setattr(prepare_stack, "SETTLE_POLL_SECONDS", 0.01)
+
+    assert prepare(monkeypatch, "ms", fake) == 0
+
+    polls = [c for c in fake.calls if "SELECT event_id FROM audit_log" in c]
+    assert len(polls) == 3
+    queried = {c.split(" -d ")[1].split()[0] for c in fake.calls if "FROM outbox" in c}
+    assert queried == {f"hms_{n}" for n in SERVICE_NAMES}
+
+
+def test_ms_names_the_service_whose_events_never_reach_the_audit_log(monkeypatch):
+    fake = FakeCompose(
+        broker_running=True,
+        outboxes={"hms_patients": ["p1"], "hms_admissions": ["a1", "a2"]},
+        audited=[["p1", "other", "more"]],
+    )
+    monkeypatch.setattr(prepare_stack, "SETTLE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(prepare_stack, "SETTLE_POLL_SECONDS", 0.01)
+
+    with pytest.raises(SystemExit) as failed:
+        prepare(monkeypatch, "ms", fake)
+
+    message = str(failed.value)
+    assert "admissions: 2" in message
+    assert "patients" not in message
+    assert "audit.all.dead" in message
+    assert "warm up" not in fake.calls
+
+
+class FakeHttp:
+    """Stands in for urllib: answers the token request and each service."""
+
+    def __init__(self, *failures: int) -> None:
+        self.failures = list(failures)  # status codes answered before the 200s
+        self.tokens_for: list[str] = []
+        self.requests: list[tuple[str, str]] = []
+
+    def __call__(self, request, data=None, timeout=None):
+        if request.full_url == prepare_stack.TOKEN_URL:
+            form = urllib.parse.parse_qs(request.data.decode())
+            self.tokens_for.append(form["username"][0])
+            return io.BytesIO(json.dumps({"access_token": f"tok-{form['username'][0]}"}).encode())
+        url = request.full_url
+        self.requests.append((url, request.get_header("Authorization")))
+        if self.failures:
+            raise urllib.error.HTTPError(url, self.failures.pop(0), "not yet", {}, None)
+        response = io.BytesIO(b"[]")
+        response.status = 200
+        return response
+
+
+def test_warm_up_asks_every_service_with_a_demo_users_token(monkeypatch):
+    http = FakeHttp(503)  # the first token check may fail while the keys are fetched
+    monkeypatch.setattr(urllib.request, "urlopen", http)
+    monkeypatch.setattr(prepare_stack, "WARM_UP_RETRY_SECONDS", 0.01)
+
+    prepare_stack.warm_up_services()
+
+    gateway = "http://127.0.0.1:8100"
+    paths = [url.removeprefix(gateway).split("?")[0] for url, _ in http.requests]
+    assert paths == [
+        "/patients",
+        "/patients",
+        "/practitioners",
+        "/wards",
+        "/billing/accounts",
+        "/audit",
+    ]
+    assert set(http.tokens_for) == {"nurse.joy", "billing.bea", "auditor.ana"}
+    assert http.requests[0][1] == "Bearer tok-nurse.joy"
+    assert http.requests[-1][1] == "Bearer tok-auditor.ana"
+
+
+def test_warm_up_fails_without_printing_the_token(monkeypatch, capsys):
+    http = FakeHttp(*[503] * 1000)
+    monkeypatch.setattr(urllib.request, "urlopen", http)
+    monkeypatch.setattr(prepare_stack, "WARM_UP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(prepare_stack, "WARM_UP_RETRY_SECONDS", 0.01)
+
+    with pytest.raises(SystemExit) as failed:
+        prepare_stack.warm_up_services()
+
+    output = str(failed.value) + capsys.readouterr().out
+    assert "/patients" in output and "503" in output
+    assert "tok-" not in output

@@ -1,9 +1,13 @@
 """Import synthetic patients and practitioners from Synthea FHIR R4 bundles.
 
     python -m hms.tools.synthea_import path/to/synthea/output/fhir
+    python -m hms.tools.synthea_import --service patients path/to/synthea/output/fhir
 
 Records go through the same service layer as the API, so they are validated,
 duplicate-checked and audited exactly like a receptionist's registration.
+
+With `--service`, the records go into that service's own database and their events into
+its outbox, as when the service registers them itself.
 
 Privacy by design (ADR-0004): a Patient resource is imported only if it carries
 Synthea's own identifier. Anything else, such as a FHIR export from a real
@@ -30,6 +34,7 @@ from hms.modules.patients.schemas import PatientCreate
 from hms.modules.patients.service import PatientService
 from hms.modules.scheduling.schemas import PractitionerCreate
 from hms.modules.scheduling.service import SchedulingService
+from hms.services.app import create_service_bus
 from hms.shared.db import Database
 from hms.shared.errors import ConflictError
 from hms.shared.events import EventBus
@@ -38,6 +43,7 @@ SYNTHEA_IDENTIFIER_SYSTEM = "https://github.com/synthetichealth/synthea"
 IMPORT_ACTOR = "import.synthea"
 DEFAULT_SPECIALTY = "General practice"
 ONLY_CHOICES = ("patients", "practitioners")
+SERVICE_RECORDS = {"patients": "patients", "scheduling": "practitioners"}  # what each owns
 TRAILING_DIGITS = re.compile(r"\d+$")  # Synthea makes names unique: "Amina123"
 
 
@@ -226,18 +232,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--only", choices=ONLY_CHOICES, help="import just this kind of record (default: both)"
     )
+    parser.add_argument(
+        "--service",
+        choices=tuple(SERVICE_RECORDS),
+        help="import into this service's database, only the records it owns (microservices)",
+    )
     args = parser.parse_args(argv)
+    only = args.only
+    if args.service:
+        only = SERVICE_RECORDS[args.service]
+        if args.only not in (None, only):
+            parser.error(f"--service {args.service} imports only {only}, not {args.only}")
 
     if not args.source.exists():
         print(f"Not found: {args.source}", file=sys.stderr)
         return 2
     settings = Settings()
-    importer = SyntheaImporter(
-        Database(settings.database_url),
-        create_event_bus(settings),
-        args.include_deceased,
-        args.only,
-    )
+    bus = create_service_bus(args.service) if args.service else create_event_bus(settings)
+    importer = SyntheaImporter(Database(settings.database_url), bus, args.include_deceased, only)
     print(importer.run(args.source, args.limit).summary())
     return 0
 

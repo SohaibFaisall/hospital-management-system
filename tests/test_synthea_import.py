@@ -4,9 +4,17 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
-from hms.tools.synthea_import import SYNTHEA_IDENTIFIER_SYSTEM, SyntheaImporter
+from hms.modules.audit.models import AuditEntry
+from hms.modules.patients.models import Patient
+from hms.modules.scheduling.models import Practitioner
+from hms.services.app import service_tables
+from hms.shared.db import Base, Database
+from hms.shared.outbox import OutboxMessage
+from hms.tools.synthea_import import SYNTHEA_IDENTIFIER_SYSTEM, SyntheaImporter, main
 from tests.conftest import drain_outbox_into_audit
 
 
@@ -164,3 +172,84 @@ def test_only_patients_skips_practitioners(client, tmp_path):
 
     assert report.patients_imported == 1
     assert report.practitioners_imported == 0
+
+
+# --- Into a service's own database (`--service`) ----------------------------------
+
+
+def service_database(tmp_path: Path, service: str, monkeypatch) -> Database:
+    """A database holding only that service's tables, so a subscriber that does not belong
+    there (the audit log, billing) fails for want of its table."""
+    url = f"sqlite:///{(tmp_path / f'{service}.db').as_posix()}"
+    database = Database(url)
+    tables = [Base.metadata.tables[name] for name in service_tables(service)]
+    Base.metadata.create_all(database.engine, tables=tables)
+    monkeypatch.setenv("HMS_DATABASE_URL", url)
+    return database
+
+
+def routing_keys(database: Database) -> list[str]:
+    with database.session_factory() as session:
+        return list(session.scalars(select(OutboxMessage.routing_key)))
+
+
+def count(database: Database, model: type) -> int:
+    with database.session_factory() as session:
+        return session.scalar(select(func.count()).select_from(model))
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    folder = tmp_path / "fhir"
+    folder.mkdir()
+    write_bundle(folder, "Amina_Khan.json", synthea_patient(), practitioner())
+    write_bundle(folder, "practitioner.json", practitioner("Sara", "Malik"))
+    return folder
+
+
+@pytest.mark.parametrize("audit_mode", ["sync", "async"])
+def test_patients_service_import_writes_to_its_own_outbox(
+    tmp_path, source, monkeypatch, audit_mode
+):
+    database = service_database(tmp_path, "patients", monkeypatch)
+    monkeypatch.setenv("HMS_AUDIT_MODE", audit_mode)  # the monolith's setting: no effect
+
+    assert main(["--service", "patients", str(source)]) == 0
+
+    assert routing_keys(database) == ["patients.PatientRegistered"]
+    assert count(database, Patient) == 1
+    database.engine.dispose()
+
+
+def test_scheduling_service_import_loads_only_practitioners(tmp_path, source, monkeypatch):
+    database = service_database(tmp_path, "scheduling", monkeypatch)
+
+    assert main(["--service", "scheduling", str(source)]) == 0
+
+    assert count(database, Practitioner) == 1  # from Synthea's practitioner file
+    assert routing_keys(database) == []  # adding a practitioner publishes no event
+    database.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("service", "only"), [("patients", "practitioners"), ("scheduling", "patients")]
+)
+def test_a_service_cannot_import_the_other_services_records(source, service, only, capsys):
+    with pytest.raises(SystemExit):
+        main(["--service", service, "--only", only, str(source)])
+
+    assert f"--service {service}" in capsys.readouterr().err
+
+
+def test_without_a_service_the_monoliths_import_is_unchanged(tmp_path, source, monkeypatch):
+    url = f"sqlite:///{(tmp_path / 'mono.db').as_posix()}"
+    database = Database(url)
+    database.create_schema()
+    monkeypatch.setenv("HMS_DATABASE_URL", url)
+    monkeypatch.setenv("HMS_AUDIT_MODE", "sync")
+
+    assert main([str(source)]) == 0
+
+    assert count(database, AuditEntry) == 1  # audited in the importer's own transaction
+    assert routing_keys(database) == []
+    database.engine.dispose()

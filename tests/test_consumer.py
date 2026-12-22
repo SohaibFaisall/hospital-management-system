@@ -268,6 +268,34 @@ def depth(channel, name: str) -> int:
     return channel.queue_declare(name, passive=True).method.message_count
 
 
+def test_a_second_billing_worker_gets_nothing_while_the_first_one_lives(
+    rabbitmq_url, clean_topology
+):
+    """Billing needs a patient's events in order, so the queue has one active consumer."""
+    second = pika.BlockingConnection(pika.URLParameters(rabbitmq_url))
+    received: list[list[bytes]] = [[], []]
+    try:
+        channels = [clean_topology, second.channel()]
+        for channel, bodies in zip(channels, received, strict=True):
+            channel.basic_consume(
+                topology.BILLING_QUEUE.name,
+                lambda *args, bodies=bodies: bodies.append(args[-1]),
+                auto_ack=True,
+            )
+        for number in range(6):
+            publish(clean_topology, "admissions.PatientAdmitted", b"%d" % number, str(number))
+
+        def pump() -> bool:
+            for channel in channels:
+                channel.connection.process_data_events(0.05)
+            return len(received[0]) + len(received[1]) == 6
+
+        assert wait_for(pump)
+        assert received == [[b"0", b"1", b"2", b"3", b"4", b"5"], []]
+    finally:
+        second.close()
+
+
 def test_a_dead_letter_goes_to_its_own_queue_only(clean_topology):
     """audit.all is bound to `#`, so its dead queue must not collect billing's rejects."""
     channel = clean_topology

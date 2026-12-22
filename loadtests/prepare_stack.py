@@ -8,8 +8,14 @@ started once (`docker compose --profile m-sync up -d --build`). Data is imported
 the importer inside the application container, where the Synthea folder is mounted read-only
 at /synthea.
 
-In order: every version's application services are stopped, so nothing publishes or consumes
-and two monoliths never both answer to `monolith`; the databases are recreated; the broker's
+For `ms`, patients are imported in the `patients` container and practitioners in the
+`scheduling` one, each into its own database. The script then waits until every event in
+every service's outbox has its audit entry, and sends each service one signed request, so
+that it has fetched Keycloak's signing keys before anything is measured.
+
+In order: every version's application services and gateways are stopped, so nothing publishes
+or consumes and two monoliths never both answer to `monolith`; `db` is started if it is not
+running; the databases are recreated; the broker's
 queues are emptied, because messages outlive the database they were written from; the schema
 is migrated; this version's services are started; the data is imported; and, with background
 audit, the script waits until every outbox event has its audit entry.
@@ -19,10 +25,12 @@ adding a version means adding one entry to VERSIONS.
 """
 
 import argparse
+import json
 import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -41,14 +49,33 @@ SYNTHEA_MOUNT = "/synthea"
 DB_ADMIN = ["db", "psql", "-U", "hms", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-At"]
 BROKER_URL = "amqp://hms:hms_local_dev@127.0.0.1:5672/"  # compose.yaml's local broker
 # The application services of every version, and the profiles they are in.
-APP_SERVICES = ("monolith", "monolith-async", "audit-worker")
-APP_PROFILES = ("--profile", "m-sync", "--profile", "m-async")
+MS_WORKERS = ("billing-worker", "ms-audit-worker")
+APP_SERVICES = (
+    *("monolith", "monolith-async", "audit-worker"),
+    *(*SERVICES, *MS_WORKERS),
+    *("gateway", "ms-gateway"),  # they share port 8100
+)
+APP_PROFILES = ("--profile", "m-sync", "--profile", "m-async", "--profile", "ms")
 BROKER_QUEUES = (
     *(name for queue in topology.QUEUES for name in (queue.name, queue.dead_name)),
     topology.UNROUTED_QUEUE,
 )
 SETTLE_TIMEOUT_SECONDS = 1800.0
 SETTLE_POLL_SECONDS = 5.0
+HEALTH_TIMEOUT_SECONDS = 120.0
+GATEWAY = "http://127.0.0.1:8100"
+TOKEN_URL = "http://127.0.0.1:8080/realms/hms/protocol/openid-connect/token"
+DEMO_PASSWORD = "hms-demo"  # the synthetic demo users of docker/keycloak/hms-realm.json
+# One read per service, none of which is audited: (demo user, path).
+WARM_UP = (
+    ("nurse.joy", "/patients?q=warm-up&limit=1"),
+    ("nurse.joy", "/practitioners"),
+    ("nurse.joy", "/wards"),
+    ("billing.bea", "/billing/accounts?limit=1"),
+    ("auditor.ana", "/audit?limit=1"),
+)
+WARM_UP_TIMEOUT_SECONDS = 60.0
+WARM_UP_RETRY_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -64,9 +91,10 @@ class Version:
     migrate: Callable[[], None]
     load: Callable[[], str]  # returns the importer's report
     services: tuple[str, ...]  # started after the reset; empty until the version is wired up
-    gateway_health: str  # URL that answers 200 once the stack serves requests
+    health: tuple[str, ...]  # URLs that all answer 200 once the stack serves requests
     settle: Callable[[], None] | None = None  # waits for background work the import started
     needs_broker: bool = False
+    warm_up: bool = False  # send every service a signed request before reporting ready
 
 
 def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -145,14 +173,11 @@ def migrate_in(profile: str, service: str) -> Callable[[], None]:
 
 
 def migrate_services() -> None:
-    """Each service's database gets its own baseline, run as the service's own role."""
+    """Each service's database gets its own baseline, run in the service's own container,
+    whose HMS_DATABASE_URL names that database and the service's own role."""
     for name in SERVICES:
-        role = f"hms_{name}"  # also the database; see docker/postgres/init/02-databases.sql
-        url = f"postgresql+psycopg://{role}:{role}_local_dev@db:5432/{role}"
-        # In the monolith's container, which has the same image as the services.
         compose(
-            "--profile", "m-sync", "run", "--rm", "--no-deps", "-T",
-            "-e", f"HMS_DATABASE_URL={url}", "monolith",
+            "--profile", "ms", "run", "--rm", "--no-deps", "-T", name,
             "alembic", "-c", "alembic_services.ini", "-x", f"service={name}", "upgrade", "head",
         )  # fmt: skip
 
@@ -164,7 +189,15 @@ def load_in(service: str) -> Callable[[], str]:
     return load
 
 
-def wait_healthy(url: str, seconds: int = 60) -> None:
+def load_services() -> str:
+    """Patients into the Patients database and practitioners into Scheduling's."""
+    return "".join(
+        exec_in(name, "python", "-m", "hms.tools.synthea_import", "--service", name, SYNTHEA_MOUNT)
+        for name in ("patients", "scheduling")
+    )
+
+
+def wait_healthy(url: str, seconds: float = HEALTH_TIMEOUT_SECONDS) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
@@ -172,7 +205,37 @@ def wait_healthy(url: str, seconds: int = 60) -> None:
                 return
         except OSError:
             time.sleep(1)
-    raise SystemExit(f"{url} did not become healthy within {seconds} s")
+    raise SystemExit(f"{url} did not become healthy within {seconds:.0f} s")
+
+
+def demo_token(username: str) -> str:
+    form = {
+        "grant_type": "password",
+        "client_id": "hms-web",
+        "username": username,
+        "password": DEMO_PASSWORD,
+    }
+    request = urllib.request.Request(TOKEN_URL, urllib.parse.urlencode(form).encode())
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)["access_token"]
+
+
+def warm_up_services() -> None:
+    """A service fetches Keycloak's signing keys on its first signed request, which may
+    fail. Do that now, so that no measurement starts with it."""
+    for username, path in WARM_UP:
+        headers = {"Authorization": f"Bearer {demo_token(username)}"}
+        request = urllib.request.Request(f"{GATEWAY}{path}", headers=headers)
+        deadline = time.monotonic() + WARM_UP_TIMEOUT_SECONDS
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=30):
+                    break
+            except OSError as error:  # HTTPError too: it names the status, not the token
+                if time.monotonic() >= deadline:
+                    raise SystemExit(f"Warm-up of {path} failed: {error}") from None
+                time.sleep(WARM_UP_RETRY_SECONDS)
+        print(f"    warmed up {path.split('?')[0]}", flush=True)
 
 
 def wait_for_audit_to_catch_up(database: str) -> None:
@@ -199,14 +262,48 @@ def wait_for_audit_to_catch_up(database: str) -> None:
         time.sleep(SETTLE_POLL_SECONDS)
 
 
+def event_ids(database: str, table: str) -> set[str]:
+    query = f"SELECT event_id FROM {table}"
+    out = compose("exec", "-T", "db", "psql", "-U", "hms", "-d", database, "-At", "-c", query)
+    return set(out.stdout.split())
+
+
+def wait_for_services_audit() -> None:
+    """MS: the outboxes and the audit log are in different databases, so compare event ids
+    here. Wait until every event of every outbox has its audit entry."""
+    deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
+    while True:
+        # Outboxes first: the audit log must have caught up with what they held by then.
+        published = {name: event_ids(f"hms_{name}", "outbox") for name in SERVICES}
+        audited = event_ids("hms_audit", "audit_log")
+        missing = {n: len(ids - audited) for n, ids in published.items() if ids - audited}
+        print(
+            f"    audit backlog: {sum(missing.values())} of "
+            f"{sum(map(len, published.values()))} events",
+            flush=True,
+        )
+        if not missing:
+            return
+        if time.monotonic() >= deadline:
+            listed = ", ".join(f"{name}: {count}" for name, count in missing.items())
+            raise SystemExit(
+                f"Outbox events still without an audit entry after "
+                f"{SETTLE_TIMEOUT_SECONDS:.0f} s ({listed}). Check `docker compose logs` of "
+                "ms-audit-worker and of those services, and the audit.all.dead queue."
+            )
+        time.sleep(SETTLE_POLL_SECONDS)
+
+
 def not_yet(version: str) -> Callable[[], NoReturn]:
     def step() -> NoReturn:
-        raise SystemExit(f"Version {version} is not wired up yet (Task 10 adds it)")
+        raise SystemExit(f"Version {version} is not wired up yet")
 
     return step
 
 
-GATEWAY_HEALTH = "http://127.0.0.1:8100/health"
+GATEWAY_HEALTH = (f"{GATEWAY}/health",)
+# The gateway's own /health says nothing about the services, so ask each of them.
+SERVICES_HEALTH = tuple(f"{GATEWAY}/health/{name}" for name in SERVICES)
 MONO = (Database("hms_mono", "hms"),)
 VERSIONS: dict[str, Version] = {
     "m-sync": Version(
@@ -233,9 +330,12 @@ VERSIONS: dict[str, Version] = {
         "ms",
         tuple(Database(f"hms_{s}", f"hms_{s}") for s in SERVICES),
         migrate_services,
-        not_yet("ms"),
-        (),
-        GATEWAY_HEALTH,
+        load_services,
+        (*SERVICES, *MS_WORKERS, "ms-gateway"),
+        SERVICES_HEALTH,
+        wait_for_services_audit,
+        needs_broker=True,
+        warm_up=True,
     ),
 }
 
@@ -251,6 +351,7 @@ def main() -> int:
 
     print("--- stopping the application services", flush=True)
     stop_app_services()
+    compose("up", "-d", "--wait", "db")  # the reset runs in it
     for database in version.databases:
         print(f"--- recreating {database.name}", flush=True)
         recreate_database(database)
@@ -268,12 +369,16 @@ def main() -> int:
     version.migrate()
     print(f"--- starting {', '.join(version.services)}", flush=True)
     compose("--profile", version.profile, "up", "-d", *version.services)
-    wait_healthy(version.gateway_health)
+    for url in version.health:
+        wait_healthy(url)
     print("--- importing Synthea (about 4 minutes)", flush=True)
     print(version.load(), flush=True)
     if version.settle:
         print("--- waiting for the background audit to catch up", flush=True)
         version.settle()
+    if version.warm_up:
+        print("--- warming up the services", flush=True)
+        warm_up_services()
     print("Ready.")
     return 0
 

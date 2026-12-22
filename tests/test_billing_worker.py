@@ -114,6 +114,11 @@ def inbox(database: Database) -> set[str]:
         return set(session.scalars(select(ProcessedEvent.event_id)))
 
 
+def test_only_the_billing_queue_allows_a_single_active_consumer():
+    assert topology.BILLING_QUEUE.arguments["x-single-active-consumer"] is True
+    assert "x-single-active-consumer" not in topology.AUDIT_QUEUE.arguments
+
+
 def test_the_billing_consumer_reads_the_billing_queue_one_message_at_a_time(consumer):
     assert consumer.queue is topology.BILLING_QUEUE
     assert consumer.prefetch == 1

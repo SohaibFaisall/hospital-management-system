@@ -52,3 +52,7 @@ imports Synthea (1,000 patients, 821 practitioners). Build the images first (`do
 --build`). It stops every version's application services, empties the broker's queues and starts only the
 chosen version. Add `--docker-stats` to `run_baseline.py` to record
 each container's CPU and memory per step (`docker stats`).
+
+`--version ms` does the same for the microservices: it imports patients into the `patients`
+service and practitioners into `scheduling`, waits until every outbox event of every service is
+in the audit log, and sends each service one signed request before it reports ready.

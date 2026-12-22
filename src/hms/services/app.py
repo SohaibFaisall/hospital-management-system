@@ -36,6 +36,14 @@ def service_tables(name: str) -> set[str]:
     return owned | {OutboxMessage.__tablename__}
 
 
+def create_service_bus(name: str) -> EventBus:
+    """The bus of a service, shared by its API and batch tools: the outbox is its only
+    subscriber."""
+    bus = EventBus()
+    bus.subscribe_all(OutboxWriter(name))
+    return bus
+
+
 def create_service_app(
     name: str,
     routers: list[APIRouter],
@@ -48,8 +56,7 @@ def create_service_app(
 ) -> FastAPI:
     """`name` prefixes the routing keys of the service's events. Tests turn `run_relay` off."""
     database = create_database(settings)
-    bus = EventBus()
-    bus.subscribe_all(OutboxWriter(name))
+    bus = create_service_bus(name)
     directory = None
     if uses_directory:
         directory = HttpDirectory(

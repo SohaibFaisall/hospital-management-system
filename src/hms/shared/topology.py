@@ -19,6 +19,11 @@ only the conflicting exchange or queue and the next start declares it again, e.g
 `docker compose exec rabbitmq rabbitmqctl delete_queue audit.all` (an exchange:
 `rabbitmqadmin delete exchange name=hms.events`). Do this on a local broker that holds test
 data only: deleting a queue discards the messages in it.
+
+`billing.admissions` gained `x-single-active-consumer`, so a broker that declared it before
+needs that step for this one queue: check that it is empty
+(`rabbitmqctl list_queues name messages`), then delete it
+(`rabbitmqctl delete_queue billing.admissions`).
 """
 
 from dataclasses import dataclass
@@ -34,12 +39,20 @@ DEAD_EXCHANGE = "hms.dead"
 class QueueDefinition:
     name: str
     bindings: tuple[str, ...]
+    # Only one consumer at a time gets messages; the others wait to take over.
+    single_active_consumer: bool = False
 
     @property
     def arguments(self) -> dict[str, Any]:
         # The routing key is the queue's own name, so a rejected message reaches only its
         # own `<queue>.dead` however many queues share a binding pattern.
-        return {"x-dead-letter-exchange": DEAD_EXCHANGE, "x-dead-letter-routing-key": self.name}
+        arguments: dict[str, Any] = {
+            "x-dead-letter-exchange": DEAD_EXCHANGE,
+            "x-dead-letter-routing-key": self.name,
+        }
+        if self.single_active_consumer:
+            arguments["x-single-active-consumer"] = True
+        return arguments
 
     @property
     def dead_name(self) -> str:
@@ -55,6 +68,8 @@ BILLING_QUEUE = QueueDefinition(
         "admissions.PatientDischarged",
         "admissions.AdmissionCancelled",
     ),
+    # A patient's events must be handled in order, which a second worker would break.
+    single_active_consumer=True,
 )
 QUEUES = (AUDIT_QUEUE, BILLING_QUEUE)
 
