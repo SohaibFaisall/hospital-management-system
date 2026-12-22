@@ -3,20 +3,21 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from hms.modules.patients import public as patients
 from hms.modules.scheduling.events import AppointmentBooked, AppointmentCancelled
 from hms.modules.scheduling.models import Appointment, AppointmentStatus, Practitioner
 from hms.modules.scheduling.schemas import AppointmentCreate, PractitionerCreate
+from hms.shared.directory import Directory
 from hms.shared.errors import BusinessRuleError, ConflictError, NotFoundError
 from hms.shared.events import EventBus
 from hms.shared.time import as_utc, to_utc_naive, utcnow_naive
 
 
 class SchedulingService:
-    def __init__(self, session: Session, bus: EventBus, actor: str) -> None:
+    def __init__(self, session: Session, bus: EventBus, actor: str, directory: Directory) -> None:
         self.session = session
         self.bus = bus
         self.actor = actor
+        self.directory = directory
 
     # --- Practitioners -------------------------------------------------------
 
@@ -37,7 +38,7 @@ class SchedulingService:
         if start <= utcnow_naive():
             raise BusinessRuleError("Appointments must start in the future")
 
-        if not patients.patient_exists(self.session, data.patient_id):
+        if not self.directory.patient_exists(self.session, data.patient_id):
             raise NotFoundError(f"Patient {data.patient_id} not found")
 
         # Lock the practitioner row so two concurrent bookings for the same doctor

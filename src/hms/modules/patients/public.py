@@ -1,7 +1,7 @@
-"""The only functions other modules may call synchronously (see ADR-0005).
+"""The only questions other modules may ask synchronously (see ADR-0005).
 
-In the microservices version each function becomes an HTTP call to the
-Patients service, with the same signature.
+They ask through the `Directory` port: the monolith calls these functions, and between
+services the question is an HTTP call to the Patients service's internal route.
 """
 
 from sqlalchemy.orm import Session

@@ -2,10 +2,11 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
+from hms.modules.patients import public
 from hms.modules.patients.fhir import to_fhir_patient
 from hms.modules.patients.schemas import PatientCreate, PatientRead
 from hms.modules.patients.service import PatientService
-from hms.shared.auth import CLINICAL_STAFF, Role, allow
+from hms.shared.auth import CLINICAL_STAFF, Role, allow, get_principal
 from hms.shared.context import ActorDep, BusDep, SessionDep
 from hms.shared.routing import TransactionalRoute
 
@@ -45,3 +46,18 @@ def get_patient(patient_id: str, service: ServiceDep) -> Any:
 )
 def get_patient_fhir(patient_id: str, service: ServiceDep) -> dict[str, Any]:
     return to_fhir_patient(service.get(patient_id, view="fhir"))
+
+
+# For the other services (the gateway does not expose it). Any signed-in user may ask; it
+# isn't viewing the record, so it isn't audited.
+internal_router = APIRouter(
+    prefix="/internal/patients",
+    route_class=TransactionalRoute,
+    include_in_schema=False,
+    dependencies=[Depends(get_principal)],
+)
+
+
+@internal_router.get("/{patient_id}/exists")
+def patient_exists(patient_id: str, session: SessionDep) -> dict[str, bool]:
+    return {"exists": public.patient_exists(session, patient_id)}

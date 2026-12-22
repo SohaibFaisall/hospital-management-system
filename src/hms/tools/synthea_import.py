@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from hms.config import Settings
-from hms.main import create_event_bus
+from hms.main import LocalDirectory, create_event_bus
 from hms.modules.patients.schemas import PatientCreate
 from hms.modules.patients.service import PatientService
 from hms.modules.scheduling.schemas import PractitionerCreate
@@ -202,7 +202,7 @@ class SyntheaImporter:
         practitioners = list(resources(bundle, "Practitioner"))
         if not practitioners:
             return
-        service = SchedulingService(session, self.bus, IMPORT_ACTOR)
+        service = SchedulingService(session, self.bus, IMPORT_ACTOR, LocalDirectory())
         known = {p.full_name for p in service.list_practitioners()}
         for resource in practitioners:
             try:

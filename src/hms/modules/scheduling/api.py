@@ -3,6 +3,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
+from hms.modules.scheduling import public
 from hms.modules.scheduling.schemas import (
     AppointmentCancel,
     AppointmentCreate,
@@ -11,15 +12,18 @@ from hms.modules.scheduling.schemas import (
     PractitionerRead,
 )
 from hms.modules.scheduling.service import SchedulingService
-from hms.shared.auth import CLINICAL_STAFF, Role, allow
+from hms.shared.auth import CLINICAL_STAFF, Role, allow, get_principal
 from hms.shared.context import ActorDep, BusDep, SessionDep
+from hms.shared.directory import DirectoryDep
 from hms.shared.routing import TransactionalRoute
 
 router = APIRouter(tags=["scheduling"], route_class=TransactionalRoute)
 
 
-def get_scheduling_service(session: SessionDep, bus: BusDep, actor: ActorDep) -> SchedulingService:
-    return SchedulingService(session, bus, actor)
+def get_scheduling_service(
+    session: SessionDep, bus: BusDep, actor: ActorDep, directory: DirectoryDep
+) -> SchedulingService:
+    return SchedulingService(session, bus, actor, directory)
 
 
 ServiceDep = Annotated[SchedulingService, Depends(get_scheduling_service)]
@@ -72,3 +76,17 @@ def list_appointments(
     day: Annotated[date, Query(description="UTC calendar day, YYYY-MM-DD")],
 ) -> Any:
     return service.list_for_day(practitioner_id, day)
+
+
+# For the other services (the gateway does not expose it). Any signed-in user may ask.
+internal_router = APIRouter(
+    prefix="/internal/practitioners",
+    route_class=TransactionalRoute,
+    include_in_schema=False,
+    dependencies=[Depends(get_principal)],
+)
+
+
+@internal_router.get("/{practitioner_id}/exists")
+def practitioner_exists(practitioner_id: str, session: SessionDep) -> dict[str, bool]:
+    return {"exists": public.practitioner_exists(session, practitioner_id)}

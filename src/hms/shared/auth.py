@@ -11,6 +11,7 @@ payments, not clinical records.
 """
 
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Protocol
@@ -116,8 +117,19 @@ oauth2_scheme = OAuth2AuthorizationCodeBearer(
 )
 
 
+# The current request's bearer token, for calls made on the caller's behalf. Never log it.
+request_token: ContextVar[str] = ContextVar("request_token", default="")
+
+
+async def get_bearer_token(token: Annotated[str | None, Depends(oauth2_scheme)]) -> str | None:
+    """Records the token. Async, because a value set in a sync dependency's worker thread
+    is lost when the thread finishes; this one reaches the endpoint's thread."""
+    request_token.set(token or "")
+    return token
+
+
 def get_principal(
-    request: Request, token: Annotated[str | None, Depends(oauth2_scheme)]
+    request: Request, token: Annotated[str | None, Depends(get_bearer_token)]
 ) -> Principal:
     if not token:
         raise AuthenticationError("Missing bearer token")

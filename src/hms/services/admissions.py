@@ -15,5 +15,10 @@ def create_app(
     run_relay: bool = True,
 ) -> FastAPI:
     return create_service_app(
-        "admissions", [router], settings or get_settings(), token_verifier, run_relay=run_relay
+        "admissions",
+        [router],
+        settings or get_settings(),
+        token_verifier,
+        run_relay=run_relay,
+        uses_directory=True,
     )

@@ -4,7 +4,7 @@ The callers choose the routers, the event bus and whether a relay runs; the data
 error handlers, `/health`, lifespan and app state are the same for both.
 """
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 
 from anyio import to_thread
@@ -13,6 +13,7 @@ from fastapi import APIRouter, FastAPI
 from hms.config import Settings
 from hms.shared.auth import JwksTokenVerifier, TokenVerifier
 from hms.shared.db import Database
+from hms.shared.directory import Directory
 from hms.shared.errors import register_error_handlers
 from hms.shared.events import EventBus
 from hms.shared.relay import Relay
@@ -47,8 +48,11 @@ def create_application(
     routers: Iterable[APIRouter],
     title: str,
     description: str,
+    directory: Directory | None = None,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
-    """`relay`, if given, runs for as long as the app serves."""
+    """`relay`, if given, runs for as long as the app serves; `on_shutdown` runs after it.
+    `directory` is needed by the Admissions and Scheduling routes."""
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -60,6 +64,8 @@ def create_application(
         finally:
             if relay is not None:
                 await to_thread.run_sync(relay.stop)  # may wait for a publish in flight
+            if on_shutdown is not None:
+                on_shutdown()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -78,6 +84,7 @@ def create_application(
     app.state.db = database
     app.state.bus = bus
     app.state.relay = relay
+    app.state.directory = directory
     app.state.token_verifier = token_verifier or JwksTokenVerifier.from_settings(settings)
 
     register_error_handlers(app)

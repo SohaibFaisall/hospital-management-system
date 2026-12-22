@@ -3,6 +3,7 @@
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
+from sqlalchemy.orm import Session
 
 from hms.config import Settings, get_settings
 from hms.modules.admissions.api import router as admissions_router
@@ -10,12 +11,24 @@ from hms.modules.audit import service as audit
 from hms.modules.audit.api import router as audit_router
 from hms.modules.billing import service as billing
 from hms.modules.billing.api import router as billing_router
+from hms.modules.patients import public as patients
 from hms.modules.patients.api import router as patients_router
+from hms.modules.scheduling import public as scheduling
 from hms.modules.scheduling.api import router as scheduling_router
 from hms.shared.application import create_application, create_database, create_relay
 from hms.shared.auth import TokenVerifier
 from hms.shared.events import EventBus
 from hms.shared.outbox import OutboxWriter
+
+
+class LocalDirectory:
+    """The `Directory` of the monolith: the other module is a function call away."""
+
+    def patient_exists(self, session: Session, patient_id: str) -> bool:
+        return patients.patient_exists(session, patient_id)
+
+    def practitioner_exists(self, session: Session, practitioner_id: str) -> bool:
+        return scheduling.practitioner_exists(session, practitioner_id)
 
 
 def create_event_bus(settings: Settings) -> EventBus:
@@ -61,6 +74,7 @@ def create_app(
         bus=bus,
         relay=relay,
         token_verifier=token_verifier,
+        directory=LocalDirectory(),
         routers=[
             patients_router,
             scheduling_router,

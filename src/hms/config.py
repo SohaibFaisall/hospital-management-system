@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     rabbitmq_url: str = "amqp://hms:hms_local_dev@127.0.0.1:5672/"
     outbox_poll_interval_ms: int = 50
 
+    # Where a service asks another whether a record exists, and how long one request may
+    # spend on such calls in all. Unused by the monolith.
+    patients_url: str = "http://patients:8000"
+    scheduling_url: str = "http://scheduling:8000"
+    internal_timeout_seconds: float = 2.0
+
     # Billing. Synthetic prices; bed days are counted at midnight in the hospital's timezone.
     billing_currency: str = "GBP"
     hospital_timezone: str = "Europe/London"

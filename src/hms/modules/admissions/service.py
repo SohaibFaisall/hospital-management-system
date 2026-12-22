@@ -46,8 +46,7 @@ from hms.modules.admissions.schemas import (
     WardCensus,
     WardCreate,
 )
-from hms.modules.patients import public as patients
-from hms.modules.scheduling import public as scheduling
+from hms.shared.directory import Directory
 from hms.shared.errors import BusinessRuleError, ConflictError, NotFoundError
 from hms.shared.events import EventBus
 from hms.shared.time import utcnow_naive
@@ -76,10 +75,11 @@ _UNIQUE_VIOLATIONS = {
 
 
 class AdmissionsService:
-    def __init__(self, session: Session, bus: EventBus, actor: str) -> None:
+    def __init__(self, session: Session, bus: EventBus, actor: str, directory: Directory) -> None:
         self.session = session
         self.bus = bus
         self.actor = actor
+        self.directory = directory
 
     # --- Wards and beds ------------------------------------------------------
 
@@ -148,9 +148,10 @@ class AdmissionsService:
     # --- Admissions ----------------------------------------------------------
 
     def admit(self, data: AdmissionCreate) -> Admission:
-        if not patients.patient_exists(self.session, data.patient_id):
+        # Ask before locking the bed: the answer may come from another service.
+        if not self.directory.patient_exists(self.session, data.patient_id):
             raise NotFoundError(f"Patient {data.patient_id} not found")
-        if data.attending_practitioner_id and not scheduling.practitioner_exists(
+        if data.attending_practitioner_id and not self.directory.practitioner_exists(
             self.session, data.attending_practitioner_id
         ):
             raise NotFoundError(f"Practitioner {data.attending_practitioner_id} not found")

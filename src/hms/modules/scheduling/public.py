@@ -1,4 +1,5 @@
-"""The only functions other modules may call synchronously (see ADR-0005)."""
+"""The only questions other modules may ask synchronously (see ADR-0005), through the
+`Directory` port."""
 
 from sqlalchemy.orm import Session
 
