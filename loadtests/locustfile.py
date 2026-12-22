@@ -12,8 +12,6 @@ The same file will drive Phase 2 (microservices) unchanged: only --host differs.
 
 import itertools
 import random
-import threading
-import time
 import uuid
 from collections import deque
 from datetime import UTC, datetime, timedelta
@@ -21,18 +19,8 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from locust import FastHttpUser, between, events, task
 from locust.exception import StopUser
+from tokens import TOKENS  # beside this file; Locust puts its folder on the path
 
-KEYCLOAK_TOKEN_URL = "http://127.0.0.1:8080/realms/hms/protocol/openid-connect/token"
-DEMO_PASSWORD = "hms-demo"  # local, synthetic-only demo realm
-TOKEN_REFRESH_SECONDS = 240  # access tokens live 300 s
-
-STAFF = {
-    "receptionist": "reception.rita",
-    "nurse": "nurse.joy",
-    "doctor": "dr.ali",
-    "admin": "admin.sam",
-    "billing": "billing.bea",
-}
 LOAD_TEST_BEDS = 80
 SEARCH_TERMS = ("an", "ar", "el", "er", "in", "on", "ri", "son", "ez", "ll")
 # Searches capped at 100 results each; enough distinct fragments reach most patients.
@@ -42,35 +30,6 @@ PRELOAD_TERMS = tuple(a + b for a in "aeiou" for b in "lnrst") + SEARCH_TERMS
 # --- Shared state, prepared once per run --------------------------------------
 
 
-class Tokens:
-    """One token per demo user, refreshed before it expires."""
-
-    def __init__(self) -> None:
-        self._cache: dict[str, tuple[str, float]] = {}
-        self._lock = threading.Lock()
-
-    def header(self, role: str) -> dict[str, str]:
-        username = STAFF[role]
-        with self._lock:
-            token, fetched_at = self._cache.get(username, ("", 0.0))
-            if time.monotonic() - fetched_at > TOKEN_REFRESH_SECONDS:
-                response = httpx.post(
-                    KEYCLOAK_TOKEN_URL,
-                    data={
-                        "grant_type": "password",
-                        "client_id": "hms-web",
-                        "username": username,
-                        "password": DEMO_PASSWORD,
-                    },
-                    timeout=10,
-                )
-                response.raise_for_status()
-                token = response.json()["access_token"]
-                self._cache[username] = (token, time.monotonic())
-        return {"Authorization": f"Bearer {token}"}
-
-
-TOKENS = Tokens()
 PATIENT_IDS: list[str] = []
 PRACTITIONER_IDS: list[str] = []
 FREE_BEDS: deque[str] = deque()
