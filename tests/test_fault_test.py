@@ -1,10 +1,14 @@
 """The fault-isolation runner's phases, report and safety rules, without a running stack."""
 
 import argparse
+import contextlib
+import ctypes
 import json
+import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -97,6 +101,7 @@ def result(**changes):
         "published": 100,
         "audit_rows": 100,
         "locust_discharges": 10,
+        "discharged_before": 0,
         "lost": {},
         "unexpected_audit_entries": 0,
         "discharged": 10,
@@ -134,7 +139,11 @@ def test_nothing_lost_passes():
         ({"discharged": 0, "locust_discharges": 0}, "no discharged admission"),
         ({"unexpected_audit_entries": 500}, "500 audit entries have no outbox event"),
         ({"chain": {"valid": True, "entries_checked": 99}}, "checked 99 entries, not the 100"),
-        ({"discharged": 9}, "9 discharged admissions, fewer than the 10"),
+        ({"discharged": 9}, "gained 9 discharged admissions, fewer than the 10"),
+        (  # an earlier run's discharges do not make up for this run's
+            {"discharged": 25, "discharged_before": 20},
+            "gained 5 discharged admissions, fewer than the 10",
+        ),
         (
             {"final_drain": fault_test.lag_probe.Drain(None, 5, 0, 3, stale=True)},
             "may be out of date",
@@ -371,19 +380,163 @@ def test_a_run_on_a_stale_image_or_uncommitted_changes_is_warned_about(monkeypat
     assert "WARNING" in capsys.readouterr().out
 
 
-def test_a_compose_call_that_hangs_ends_with_a_clear_error(monkeypatch):
-    seen = {}
+def alive(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        # A killed process nobody has reaped yet still answers; it holds nothing.
+        status = Path(f"/proc/{pid}/status")
+        return not (status.exists() and "State:\tZ" in status.read_text())
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0x102  # timed out
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
 
-    def hang(*args, **kwargs):
-        seen.update(kwargs)
-        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
 
-    monkeypatch.setattr(fault_test.stack.subprocess, "run", hang)
+# As `docker.exe` starts `docker-compose.exe`: a child that starts a child of its own, which
+# inherits the output pipes. argv: where to write the grandchild's pid, and "stay" or "leave".
+PARENT = """
+import os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+with open(sys.argv[1], "w") as file:
+    file.write(str(child.pid))
+print("printed before the hang", flush=True)
+print("warned before the hang", file=sys.stderr, flush=True)
+if sys.argv[2] == "stay":
+    time.sleep(20)
+"""
 
-    with pytest.raises(fault_test.stack.StackError, match="did not finish within"):
+
+# A venv's Python on Windows may start the real one outside the job object (a Store Python
+# does), which ends by parentage only while the parent is alive; `docker.exe` is no such
+# program, so the parent that leaves is the base interpreter.
+@pytest.mark.parametrize(
+    "parent,python", [("stay", sys.executable), ("leave", sys._base_executable)]
+)
+def test_a_docker_call_that_times_out_ends_its_whole_process_tree(
+    monkeypatch, tmp_path, parent, python
+):
+    monkeypatch.setattr(fault_test.stack, "docker_executable", lambda: python)
+    pid_file = tmp_path / "grandchild"
+    started = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        fault_test.stack.docker("-c", PARENT, str(pid_file), parent, timeout=3)
+
+    assert time.monotonic() - started < 9
+    assert "printed before the hang" in caught.value.output
+    assert "warned before the hang" in caught.value.stderr
+    grandchild = int(pid_file.read_text())
+    deadline = time.monotonic() + 3
+    while alive(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not alive(grandchild)
+
+
+def test_the_call_returns_even_if_a_process_it_could_not_end_holds_the_output(
+    monkeypatch, tmp_path
+):
+    stack = fault_test.stack
+    monkeypatch.setattr(stack, "docker_executable", lambda: sys.executable)
+    monkeypatch.setattr(stack, "KILL_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(stack, "_end_tree", lambda process, job: process.kill())
+    pid_file = tmp_path / "grandchild"
+    started = time.monotonic()
+
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            stack.docker("-c", PARENT, str(pid_file), "stay", timeout=3)
+
+        assert time.monotonic() - started < 9
+        assert "printed before the hang" in caught.value.output
+    finally:  # the grandchild is this test's own
+        with contextlib.suppress(OSError):
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+def test_a_docker_call_that_ends_gives_its_output_and_exit_code(monkeypatch):
+    monkeypatch.setattr(fault_test.stack, "docker_executable", lambda: sys.executable)
+    script = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+
+    result = fault_test.stack.docker("-c", script, timeout=20)
+
+    assert (result.returncode, result.stdout, result.stderr) == (3, "out\n", "err\n")
+
+
+def test_a_compose_timeout_is_a_clear_error_with_what_was_printed(monkeypatch):
+    def hang(command, timeout=None, **options):
+        raise subprocess.TimeoutExpired(command, timeout, "half a line", "still waiting")
+
+    monkeypatch.setattr(fault_test.stack, "run_tree", hang)
+
+    with pytest.raises(fault_test.stack.StackError, match="did not finish within") as caught:
         fault_test.stack.compose("stop", "patients")
 
-    assert seen["timeout"] > 30  # longer than the stop grace period
+    assert "half a line" in str(caught.value)
+    assert "still waiting" in str(caught.value)
+    assert fault_test.stack.COMPOSE_TIMEOUT_SECONDS > 30  # longer than the stop grace period
+
+
+def test_a_stop_that_times_out_in_the_restart_does_not_skip_the_start(monkeypatch, capsys):
+    calls = []
+
+    def compose(*args):
+        calls.append(args[-2])
+        raise fault_test.stack.StackError(f"docker compose {args[-2]} did not finish within 120 s")
+
+    monkeypatch.setattr(fault_test.stack, "compose", compose)
+    monkeypatch.setattr(fault_test.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(fault_test.stack.StackError, match="not running"):
+        fault_test.start_again("ms", "patients", {})
+
+    assert calls == ["stop"] + ["start"] * fault_test.START_ATTEMPTS
+    assert "docker compose --profile ms start patients" in capsys.readouterr().err
+
+
+class StillStopping(FakeDocker):
+    """The repeated `stop` fails too, and the container, still shutting down, is listed as
+    running for a few more looks."""
+
+    def __init__(self, looks):
+        super().__init__(stop_raises=KeyboardInterrupt())
+        self.looks = looks
+
+    def compose(self, *args):
+        if args[-2] == "stop" and self.state == "stopping":
+            self.calls.append("stop")
+            raise fault_test.stack.StackError("stop did not finish")
+        if args[-2] == "start" and self.state == "stopping":
+            self.calls.append("start")
+            return ""  # nothing to do: it is still running
+        return super().compose(*args)
+
+    def running_services(self):
+        if self.state == "stopping":
+            self.looks -= 1
+            if self.looks < 0:
+                self.state = "exited"
+        return {"patients"} if self.state != "exited" else set()
+
+
+def test_a_container_still_shutting_down_is_not_counted_as_back(monkeypatch):
+    docker = StillStopping(looks=5)
+    monkeypatch.setattr(fault_test.stack, "compose", docker.compose)
+    monkeypatch.setattr(fault_test.stack, "running_services", docker.running_services)
+    monkeypatch.setattr(fault_test.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(KeyboardInterrupt), fault_test.stopped("ms", "patients", {}):
+        pytest.fail("the block must not run")
+
+    assert docker.running
+    assert docker.calls.count("start") == 2
 
 
 def test_lost_events_are_found_by_id_not_by_count():

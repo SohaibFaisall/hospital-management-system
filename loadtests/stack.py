@@ -4,15 +4,21 @@ Which version is up, what its containers are built from and limited to, and read
 its databases. Local development credentials only (compose.yaml).
 """
 
+import contextlib
+import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
+import threading
+import time
 from collections.abc import Mapping, Sequence
+from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.parse import urlsplit
 
 import psycopg
@@ -26,6 +32,7 @@ SERVICES = ("patients", "scheduling", "admissions", "billing", "audit")
 GATEWAYS = ("gateway", "ms-gateway")
 # Well over the 30 s stop grace period and the slowest normal call: only a hang reaches it.
 COMPOSE_TIMEOUT_SECONDS = 120.0
+KILL_WAIT_SECONDS = 5.0  # for the killed processes' output to end
 # The application containers that run in each version, and no others.
 APP_SERVICES = {
     "m-sync": {"monolith", "gateway"},
@@ -44,6 +51,119 @@ class StackError(RuntimeError):
     pass
 
 
+# --- processes ---------------------------------------------------------------------------
+
+# `subprocess.run` cannot bound a docker call. `docker.exe` starts `docker-compose.exe`, which
+# holds the output pipes; on Windows a timeout kills only the first and then reads the pipes
+# with no time limit.
+
+
+def run_tree(
+    command: Sequence[str], timeout: float | None = None, **options: Any
+) -> subprocess.CompletedProcess[str]:
+    """`subprocess.run` with captured UTF-8 output, in a process group of its own. On timeout
+    (or any interruption) every process this call started is ended, and the call returns even
+    if one of them still holds the output. TimeoutExpired carries what was printed."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def left() -> float | None:
+        return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
+    process, job = _start_tree(command, options)
+    printed: tuple[list[bytes], list[bytes]] = ([], [])
+    readers = [
+        threading.Thread(target=_read, args=(pipe, chunks), daemon=True)
+        for pipe, chunks in zip((process.stdout, process.stderr), printed, strict=True)
+    ]
+    try:
+        for reader in readers:
+            reader.start()
+        process.wait(left())
+        for reader in readers:
+            reader.join(left())
+        if any(reader.is_alive() for reader in readers):
+            raise subprocess.TimeoutExpired(command, timeout)
+    except BaseException as error:
+        _end_tree(process, job)
+        deadline = time.monotonic() + KILL_WAIT_SECONDS
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(left())
+        for reader in readers:
+            reader.join(left())
+        if isinstance(error, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(command, timeout, *map(_text, printed)) from None
+        raise
+    finally:
+        if job is not None:
+            _kernel32().CloseHandle(job)
+    return subprocess.CompletedProcess(command, process.returncode, *map(_text, printed))
+
+
+def _read(pipe: IO[bytes], chunks: list[bytes]) -> None:
+    # Unbuffered, so what has arrived is kept even if the end never does.
+    with contextlib.suppress(OSError):
+        while chunk := os.read(pipe.fileno(), 65536):
+            chunks.append(chunk)
+        pipe.close()
+
+
+def _text(chunks: list[bytes]) -> str:
+    return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def _kernel32() -> Any:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    return kernel32
+
+
+def _start_tree(
+    command: Sequence[str], options: Mapping[str, Any]
+) -> tuple[subprocess.Popen, int | None]:
+    """The process, and on Windows the job object that holds it and whatever it starts (on
+    POSIX its session's process group does)."""
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=True, **pipes, **options), None
+    kernel32 = _kernel32()
+    # Suspended until it is in the job, so that it cannot start a child outside it.
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000004  # CREATE_SUSPENDED
+    process = subprocess.Popen(command, creationflags=flags, **pipes, **options)
+    handle = wintypes.HANDLE(int(process._handle))
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job or not kernel32.AssignProcessToJobObject(job, handle):
+        error = ctypes.WinError(ctypes.get_last_error())
+        process.kill()
+        raise error
+    resume = ctypes.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes = (wintypes.HANDLE,)
+    resume(handle)
+    return process, job
+
+
+def _end_tree(process: subprocess.Popen, job: int | None) -> None:
+    """End the processes `_start_tree` led to, and no others."""
+    if job is not None:
+        # By parentage too, for a child that Windows put outside the job (a packaged app).
+        # The open handle keeps the PID from being given to another process.
+        if process.poll() is None:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    capture_output=True,
+                    check=False,
+                    timeout=KILL_WAIT_SECONDS,
+                )
+        _kernel32().TerminateJobObject(job, 1)
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+
 # --- Docker ------------------------------------------------------------------------------
 
 
@@ -58,18 +178,11 @@ def docker_executable() -> str:
 def docker(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     """Run docker in its own process group, so that Ctrl+C reaches only the Python process,
     which then decides what still has to run (starting a stopped service again)."""
-    return subprocess.run(
+    return run_tree(
         [docker_executable(), *args],
+        timeout,
         cwd=REPO,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=timeout,
         env={**os.environ, "PATH": f"{DOCKER_DESKTOP_BIN}{os.pathsep}{os.environ['PATH']}"},
-        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        start_new_session=os.name == "posix",
     )
 
 
@@ -77,9 +190,10 @@ def compose(*args: str) -> str:
     try:
         result = docker("compose", *args, timeout=COMPOSE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
+        printed = f"{error.stdout or ''}{error.stderr or ''}"[-2000:]
         raise StackError(
             f"docker compose {' '.join(args)} did not finish within "
-            f"{COMPOSE_TIMEOUT_SECONDS:.0f} s. Is Docker responding?"
+            f"{COMPOSE_TIMEOUT_SECONDS:.0f} s. Is Docker responding?\n{printed}"
         ) from error
     if result.returncode != 0:
         raise StackError(f"docker compose {' '.join(args)} failed:\n{result.stderr}")

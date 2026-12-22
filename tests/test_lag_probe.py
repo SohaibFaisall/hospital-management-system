@@ -467,6 +467,58 @@ def test_the_probe_reports_its_own_load():
     assert result["requests_per_s"] == pytest.approx(2.0, abs=0.1)
 
 
+class Broken(FakeHospital):
+    """Raises what the probe does not expect, at the n-th request to a path ending so."""
+
+    def __init__(self, time, ending, nth, **options):
+        super().__init__(time, **options)
+        self.ending, self.left = ending, nth
+
+    def __call__(self, role, method, path, **kwargs):
+        if path.endswith(self.ending):
+            self.left -= 1
+            if self.left <= 0:
+                raise RuntimeError("no token from Keycloak")
+        return super().__call__(role, method, path, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "ending,nth", [("/admissions", 1), ("/admissions", 2), ("/billing/accounts", 2)]
+)
+def test_a_thread_that_dies_leaves_the_step_incomplete_with_the_reason(ending, nth):
+    time = VirtualTime()
+    made = probe(Broken(time, ending, nth), time)
+
+    result = run_for(made, time, 10)
+
+    assert not result["complete"]
+    assert result["error"] == "RuntimeError: no token from Keycloak"
+
+
+def test_a_probe_that_ran_to_the_end_has_no_error_and_a_new_step_forgets_one():
+    time = VirtualTime()
+    made = probe(Broken(time, "/admissions", 1), time)
+    run_for(made, time, 2)
+
+    made.reset()
+
+    assert made.result()["error"] is None
+
+
+def test_the_summary_says_why_the_probe_stopped():
+    time = VirtualTime()
+    made = probe(Broken(time, "/admissions", 2), time)
+    invoice = run_for(made, time, 6)
+    audit = lag_probe.audit_lag_result([0.1], drain(lambda now: state(now)))
+
+    text = "\n".join(
+        lag_probe.summary_lines([{"users": 5, "audit_lag": audit, "invoice_lag": invoice}])
+    )
+
+    assert "at 5 staff" in text
+    assert "RuntimeError: no token from Keycloak" in text
+
+
 def test_drain_seconds_do_not_include_waiting_for_the_probes_invoices(monkeypatch):
     start = datetime(2026, 1, 1)
     now = [start]

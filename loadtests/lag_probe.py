@@ -285,6 +285,7 @@ class InvoiceProbe:
         self.counts: Counter[str] = Counter()
         self._pending: dict[str, float] = {}  # admission: when its discharge was answered
         self._discharging = False
+        self.error: str | None = None  # why a thread of the probe died
         self._stopped_at: float | None = None
         self._first: float | None = None
         self._last = 0.0
@@ -313,6 +314,15 @@ class InvoiceProbe:
     def run(self, traffic: Callable[[], bool], stop: Callable[[], bool]) -> None:
         """A slot every `interval` seconds from when `traffic()` until `stop()`, then wait
         for the invoices still pending, each up to its own timeout."""
+        try:
+            self._run(traffic, stop)
+        except Exception as error:  # a probe that died must not read as a complete one
+            self._fail(error)
+
+    def _fail(self, error: Exception) -> None:
+        self.error = self.error or f"{type(error).__name__}: {error}"[:200]
+
+    def _run(self, traffic: Callable[[], bool], stop: Callable[[], bool]) -> None:
         while not traffic():
             if stop():
                 return
@@ -398,7 +408,9 @@ class InvoiceProbe:
             "timed_out": counts["timed_out"],
             "cleanup_needed": counts["cleanup_needed"],
             "poll_errors": counts["poll_errors"],
-            "complete": bool(self.lags) and not (missed or counts["failed"] or counts["timed_out"]),
+            "complete": bool(self.lags)
+            and not (self.error or missed or counts["failed"] or counts["timed_out"]),
+            "error": self.error,
             "requests": counts["requests"],
             "requests_per_s": round(counts["requests"] / max(active, self.interval), 2),
             "interval_s": self.interval,
@@ -426,6 +438,12 @@ class InvoiceProbe:
             slot += 1
 
     def _poll_loop(self, stop: Callable[[], bool]) -> None:
+        try:
+            self._poll_until_done(stop)
+        except Exception as error:  # what is still pending is counted as failed
+            self._fail(error)
+
+    def _poll_until_done(self, stop: Callable[[], bool]) -> None:
         while True:
             self._stopping(stop)
             discharging = self._discharging  # read before the pending, which it adds to
@@ -589,6 +607,13 @@ def summary_lines(steps: list[dict[str, Any]]) -> list[str]:
             f"{i['timed_out']} | {_complete(i['complete'])} | {_number(i.get('p50_s'))} | "
             f"{_number(i.get('p95_s'))} | {_number(i.get('max_s'))} | {i['requests_per_s']} |"
         )
+    for s in measured:
+        if error := s["invoice_lag"].get("error"):
+            lines += [
+                "",
+                f"**The invoice probe at {s['users']} staff stopped with an error**, so that "
+                f"step's invoice lag is incomplete: `{error}`",
+            ]
     lines += [
         "",
         f"One probe patient is admitted and discharged on a fixed schedule, one slot every "

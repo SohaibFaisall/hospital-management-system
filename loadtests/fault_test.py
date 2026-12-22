@@ -34,7 +34,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -60,6 +60,8 @@ BACK_TIMEOUT_SECONDS = 180.0
 DRAIN_LIMIT_SECONDS = 600.0
 VERIFY_TIMEOUT_SECONDS = 900.0
 START_ATTEMPTS = 5
+# Longer than the 30 s stop grace period, looked at every 2 s: for a stop that may go on.
+STAYS_UP_LOOKS = 18
 SAMPLE_SECONDS = 1.0
 
 # What each version has that can be stopped on its own. Never db, keycloak or rabbitmq (the
@@ -215,6 +217,10 @@ def compare_invoices(
     return missing, sorted(a for a, n in times.items() if n > 1)
 
 
+def discharged_admissions(db: Callable[..., list[tuple]], database: str) -> set[Any]:
+    return {r[0] for r in db(database, "SELECT id FROM admissions WHERE status = 'discharged'")}
+
+
 def end_checks(version: str, host: str) -> dict[str, Any]:
     databases = stack.databases(version)
     db = stack.Postgres()
@@ -235,12 +241,7 @@ def end_checks(version: str, host: str) -> dict[str, Any]:
             found["audit_rows"] = len(audited)  # event ids are unique
             found["lost"], found["unexpected_audit_entries"] = compare_events(published, audited)
         with contextlib.suppress(psycopg.Error):
-            discharged = {
-                r[0]
-                for r in db(
-                    databases.admissions, "SELECT id FROM admissions WHERE status = 'discharged'"
-                )
-            }
+            discharged = discharged_admissions(db, databases.admissions)
             invoiced = {
                 r[0]
                 for r in db(
@@ -407,12 +408,14 @@ def uninterrupted() -> Iterator[None]:
 
 
 def start_again(version: str, service: str, marks: dict[str, float]) -> None:
-    if "stopped" not in marks:
+    stop_over = "stopped" in marks
+    if not stop_over:
         # The stop was interrupted or gave up, but the container may still be shutting down,
         # and a `start` would do nothing to it. Another `stop` waits for the end.
         print(f"--- the stop of {service} did not finish; letting it finish", flush=True)
         with contextlib.suppress(stack.StackError):
             stack.compose("--profile", version, "stop", service)
+            stop_over = True
     failure = None
     for attempt in range(START_ATTEMPTS):
         if attempt:
@@ -420,7 +423,7 @@ def start_again(version: str, service: str, marks: dict[str, float]) -> None:
         try:
             marks["start_issued"] = time.time()
             stack.compose("--profile", version, "start", service)
-            if service in stack.running_services():
+            if service in stack.running_services() and (stop_over or stays_up(service)):
                 return
         except stack.StackError as error:
             failure = error
@@ -431,6 +434,15 @@ def start_again(version: str, service: str, marks: dict[str, float]) -> None:
         flush=True,
     )
     raise stack.StackError(f"{service} is not running after {START_ATTEMPTS} starts") from failure
+
+
+def stays_up(service: str) -> bool:
+    """A container still shutting down is listed as running: watch until it cannot be."""
+    for _ in range(STAYS_UP_LOOKS):
+        time.sleep(2)
+        if service not in stack.running_services():
+            return False
+    return True
 
 
 def wait_until_back(service: str, host: str, timeout: float = BACK_TIMEOUT_SECONDS) -> bool:
@@ -471,10 +483,11 @@ def problems(result: dict[str, Any]) -> list[str]:
     if result["invoices_missing"] is not None:
         if not result["discharged"]:
             found.append("there was no discharged admission, so no invoice was checked")
-        if result["discharged"] < result["locust_discharges"]:
+        in_this_run = result["discharged"] - result["discharged_before"]
+        if in_this_run < result["locust_discharges"]:
             found.append(
-                f"the database has {result['discharged']} discharged admissions, fewer than "
-                f"the {result['locust_discharges']} discharges Locust saw succeed"
+                f"in this run the database gained {in_this_run} discharged admissions, fewer "
+                f"than the {result['locust_discharges']} discharges Locust saw succeed"
             )
     if result["invoices_missing"] is None:
         found.append("invoices could not be checked")
@@ -623,7 +636,8 @@ def build_report(result: dict[str, Any]) -> str:
         f"- Outbox events: {result['published']}; without an audit entry: "
         f"{'unknown' if result['lost'] is None else sum(map(len, result['lost'].values()))}; "
         f"audit entries of no outbox event: {result['unexpected_audit_entries']}",
-        f"- Discharged admissions: {result['discharged']} (Locust saw "
+        f"- Discharged admissions: {result['discharged']}, of which "
+        f"{result['discharged'] - result['discharged_before']} in this run (Locust saw "
         f"{result['locust_discharges']} discharges succeed); without an invoice: "
         f"{_count(result['invoices_missing'])}; with more than one: "
         f"{_count(result['invoices_repeated'])}",
@@ -689,6 +703,8 @@ def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
     db = stack.Postgres()
     everything = lag_probe.Backlog(stack.databases(version), db)
     everything.mark()
+    admissions = stack.databases(version).admissions
+    discharged_before = len(discharged_admissions(db, admissions))
     locust = subprocess.Popen(
         [
             sys.executable, "-m", "locust", "-f", f"{LOCUSTFILE},{REQUEST_LOG}",
@@ -759,6 +775,7 @@ def run(args: argparse.Namespace, out: Path) -> dict[str, Any]:
         ),
         "other_problems": other,
         "locust_discharges": successful_discharges(requests),
+        "discharged_before": discharged_before,
         **end_checks(version, host),
     }
     for stale in (marker, marker.with_name("traffic.stopped"), stop_file):
