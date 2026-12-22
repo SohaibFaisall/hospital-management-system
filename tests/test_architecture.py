@@ -43,7 +43,7 @@ def find_boundary_violations(modules_dir: Path = MODULES_DIR) -> list[str]:
         if len(relative.parts) < 2:
             continue  # hms/modules/__init__.py
         owner = relative.parts[0]
-        for imported, line in _imported_modules(ast.parse(path.read_text(encoding="utf-8"))):
+        for imported, line in _absolute_imports(path, modules_dir, "hms.modules"):
             parts = imported.split(".")
             if parts[:2] != ["hms", "modules"] or len(parts) < 3 or parts[2] == owner:
                 continue
@@ -70,9 +70,28 @@ def test_checker_catches_a_violation(tmp_path):
     ]
 
 
-def _absolute_imports(path: Path, package_dir: Path) -> list[tuple[str, int]]:
-    """Like `_imported_modules`, for a file inside `hms`, with relative imports resolved."""
-    package = ["hms", *path.relative_to(package_dir).parts[:-1]]
+def test_checker_catches_a_relative_import_of_another_module(tmp_path):
+    module = tmp_path / "scheduling"
+    module.mkdir()
+    (module / "service.py").write_text(
+        "from ..patients import models\n"
+        "from ..patients.events import PatientRegistered\n"
+        "from .models import Appointment\n"
+        "from .. import billing\n"
+    )
+
+    assert find_boundary_violations(tmp_path) == [
+        "scheduling/service.py:1 imports hms.modules.patients.models",
+        "scheduling/service.py:4 imports hms.modules.billing",
+    ]
+
+
+def _absolute_imports(
+    path: Path, package_dir: Path, package_name: str = "hms"
+) -> list[tuple[str, int]]:
+    """Like `_imported_modules`, for a file of the package `package_name` found in
+    `package_dir`, with relative imports resolved."""
+    package = [*package_name.split("."), *path.relative_to(package_dir).parts[:-1]]
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.level:
@@ -80,15 +99,16 @@ def _absolute_imports(path: Path, package_dir: Path) -> list[tuple[str, int]]:
             node.module = ".".join([*base, node.module] if node.module else base)
             node.level = 0
     found = _imported_modules(tree)
-    # `from hms import main` names the module `hms.main`.
+    # `from hms import main` names the module `hms.main`, and likewise for a module.
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "hms":
-            found += [(f"hms.{alias.name}", node.lineno) for alias in node.names]
+        if isinstance(node, ast.ImportFrom) and node.module in ("hms", "hms.modules"):
+            found += [(f"{node.module}.{alias.name}", node.lineno) for alias in node.names]
     return found
 
 
 def find_public_violations(package_dir: Path = PACKAGE_DIR) -> list[str]:
-    """A module's `public` imported from outside both that module and the composition root."""
+    """A module's `public`, or the whole module (which gives access to it), imported from
+    outside both that module and the composition root."""
     violations = []
     for path in sorted(package_dir.rglob("*.py")):
         relative = path.relative_to(package_dir).as_posix()
@@ -98,7 +118,8 @@ def find_public_violations(package_dir: Path = PACKAGE_DIR) -> list[str]:
             parts = imported.split(".")
             if (
                 parts[:2] == ["hms", "modules"]
-                and parts[3:4] == ["public"]
+                and len(parts) > 2
+                and parts[3:4] in ([], ["public"])
                 and not relative.startswith(f"modules/{parts[2]}/")
             ):
                 violations.append(f"{relative}:{line} imports {imported}")
@@ -115,6 +136,7 @@ def test_public_checker_catches_a_violation(tmp_path):
         "modules/patients/api.py": "from hms.modules.patients import public\n",
         "modules/scheduling/service.py": "from ..patients import public\n",
         "tools/importer.py": "from hms.modules.scheduling.public import practitioner_exists\n",
+        "tools/whole.py": "from hms.modules import patients\nfrom ..modules import scheduling\n",
     }.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(source)
@@ -122,6 +144,8 @@ def test_public_checker_catches_a_violation(tmp_path):
     assert find_public_violations(tmp_path) == [
         "modules/scheduling/service.py:1 imports hms.modules.patients.public",
         "tools/importer.py:1 imports hms.modules.scheduling.public",
+        "tools/whole.py:1 imports hms.modules.patients",
+        "tools/whole.py:2 imports hms.modules.scheduling",
     ]
 
 

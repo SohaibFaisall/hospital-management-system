@@ -97,6 +97,20 @@ def test_a_service_runs_a_relay_for_as_long_as_it_serves(monkeypatch):
     assert calls == ["start", "stop"]
 
 
+def test_shutdown_is_completed_when_the_relay_fails_to_stop(monkeypatch):
+    def stop(self):
+        raise RuntimeError("the relay would not stop")
+
+    monkeypatch.setattr(Relay, "start", lambda self: None)
+    monkeypatch.setattr(Relay, "stop", stop)
+    app = service_app("admissions", run_relay=True)
+
+    with pytest.raises(RuntimeError, match="would not stop"), TestClient(app):
+        assert not app.state.directory.is_closed
+
+    assert app.state.directory.is_closed
+
+
 def test_the_relay_can_be_turned_off(patients):
     assert patients.app.state.relay is None
 

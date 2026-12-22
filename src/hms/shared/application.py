@@ -62,10 +62,12 @@ def create_application(
         try:
             yield
         finally:
-            if relay is not None:
-                await to_thread.run_sync(relay.stop)  # may wait for a publish in flight
-            if on_shutdown is not None:
-                on_shutdown()
+            try:
+                if relay is not None:
+                    await to_thread.run_sync(relay.stop)  # may wait for a publish in flight
+            finally:
+                if on_shutdown is not None:
+                    on_shutdown()
 
     app = FastAPI(
         lifespan=lifespan,

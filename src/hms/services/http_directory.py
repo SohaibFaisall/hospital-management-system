@@ -66,6 +66,8 @@ class HttpDirectory:
         return self._client.is_closed
 
     def close(self) -> None:
+        # Calls already under way are abandoned, not stopped: Python waits for their threads
+        # at exit, so the process can be slow to exit until they finish.
         for threads in self._threads.values():
             threads.shutdown(wait=False, cancel_futures=True)
         self._client.close()
