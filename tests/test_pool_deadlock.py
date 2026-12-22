@@ -9,7 +9,9 @@ FastAPI's TestClient can't reproduce it: each client runs its own event loop and
 thread pool. So this test starts a real server with tiny pools, where a burst of
 audited reads used to deadlock until the connection pool timed out.
 
-The proof is that every read succeeds and none of them waited as long as the pool timeout.
+The proof is the status check: every read answers 200. A deadlocked server cannot do that,
+because the reads caught in it fail when the connection pool times out. The elapsed time is
+only a second, coarse check and not the proof.
 """
 
 import threading
@@ -33,8 +35,9 @@ from tests.conftest import (
 )
 
 THREADS, CONNECTIONS = 4, 2
-# Far longer than the burst takes on a slow machine, so that finishing within it shows that
-# no request had to wait for a connection pool to give up.
+# Far longer than the burst takes on a slow machine. The proof of no deadlock is the status
+# check: every read answers 200, which a request that waited this long for a connection
+# would not.
 POOL_TIMEOUT_SECONDS = 60.0
 BURST = 20
 

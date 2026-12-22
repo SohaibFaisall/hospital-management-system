@@ -21,8 +21,8 @@ import pytest
 from tests.e2e import support
 from tests.e2e.support import Config, DemoAuth, eventually
 
-# Audit entries and invoices that arrive after the response: how long the rest of a
-# duplicate pair could take, once the first has been seen.
+# How long duplicates are watched for: once the expected audit entries have been seen, they
+# are read again after 1 s. A second copy that arrives later than that goes unnoticed.
 STRAGGLER_SECONDS = 1.0
 
 
@@ -95,7 +95,8 @@ class Hospital:
 
     def assert_audited(self, patient_id: str, *expected: tuple[str, str]) -> None:
         """The patient's audit entries are exactly these (event name, actor) pairs: none
-        missing, none twice and no others."""
+        missing, none twice and no others. Outside M-sync duplicates are watched for only
+        1 s after the entries appear."""
 
         def exact() -> bool:
             trail = self.audit_trail(patient_id)
@@ -187,5 +188,4 @@ def make_ward(hospital: Hospital) -> Iterator[Any]:
         return wards[-1]
 
     yield make
-    for ward in wards:
-        ward.free_the_beds()
+    support.free_every_ward(wards)

@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,6 +111,18 @@ def compose(*args: str) -> str:
 def running_services() -> set[str]:
     listing = compose("ps", "--status", "running", "--format", "json")
     return {json.loads(line)["Service"] for line in listing.splitlines() if line}
+
+
+def free_every_ward(wards: Iterable[Any]) -> None:
+    """Free the beds of every ward, even if one of them fails, then raise what failed."""
+    errors = []
+    for ward in wards:
+        try:
+            ward.free_the_beds()
+        except Exception as error:  # an AssertionError or HTTP error of one ward
+            errors.append(error)
+    if errors:
+        raise ExceptionGroup("Some wards were not cleaned up", errors)
 
 
 @contextmanager

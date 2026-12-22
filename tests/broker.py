@@ -22,18 +22,25 @@ def private_vhost(url: str, api: str = MANAGEMENT_API) -> Iterator[str]:
     name = f"hms_test_{uuid4().hex[:12]}"
     parts = urlsplit(url)
     with httpx.Client(base_url=api, auth=LOGIN, timeout=30, trust_env=False) as client:
-        try:
-            client.put(f"/vhosts/{name}").raise_for_status()
-            client.put(
-                f"/permissions/{name}/{parts.username}",
-                json={"configure": ".*", "write": ".*", "read": ".*"},
-            ).raise_for_status()
-        except httpx.HTTPError as error:
-            raise VhostUnavailable(
+
+        def unavailable(error: httpx.HTTPError) -> VhostUnavailable:
+            return VhostUnavailable(
                 f"Cannot create a test vhost through the RabbitMQ management API at {api} "
                 f"({type(error).__name__}: {error})"
-            ) from error
+            )
+
         try:
+            client.put(f"/vhosts/{name}").raise_for_status()
+        except httpx.HTTPError as error:
+            raise unavailable(error) from error
+        try:  # the vhost exists now, so it is deleted whatever happens next
+            try:
+                client.put(
+                    f"/permissions/{name}/{parts.username}",
+                    json={"configure": ".*", "write": ".*", "read": ".*"},
+                ).raise_for_status()
+            except httpx.HTTPError as error:
+                raise unavailable(error) from error
             yield urlunsplit(parts._replace(path=f"/{name}"))
         finally:
             client.delete(f"/vhosts/{name}").raise_for_status()

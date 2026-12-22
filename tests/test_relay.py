@@ -324,6 +324,33 @@ def test_stop_does_not_wait_forever_for_a_publish_that_never_returns(database):
         relay._drain_lock.release()
 
 
+def test_stop_passes_the_relays_stop_timeout_to_both_of_its_waits(database):
+    waited = []
+
+    class RecordingThread:
+        def join(self, timeout=None):
+            waited.append(("join", timeout))
+
+        def is_alive(self):
+            return False
+
+    class RecordingLock:
+        def acquire(self, timeout=None):
+            waited.append(("lock", timeout))
+            return False
+
+    relay = Relay(database, CLOSED_PORT_URL, stop_timeout=123.0)
+    relay._thread, relay._drain_lock = RecordingThread(), RecordingLock()
+
+    relay.stop()
+
+    assert waited == [("join", 123.0), ("lock", 123.0)]
+
+
+def test_a_follower_asks_for_the_lock_once_a_second():
+    assert relay_module.FOLLOWER_POLL_SECONDS == 1.0
+
+
 def test_a_stop_that_timed_out_keeps_its_thread_so_start_cannot_double_the_loop(
     database, monkeypatch
 ):

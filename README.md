@@ -78,6 +78,19 @@ $env:HMS_TEST_DATABASE_URL = "postgresql+psycopg://hms:hms_local_dev@127.0.0.1:5
 pytest
 ```
 
+The end-to-end suite runs against a Docker stack that is already up, one version at a time
+(`m-sync`, `m-async` or `ms`; build the images first with `docker compose --profile <version>
+up -d --build`):
+
+```powershell
+python loadtests/prepare_stack.py --version ms   # resets that version's data, loads Synthea
+$env:HMS_E2E_BASE_URL = "http://127.0.0.1:8100"
+$env:HMS_E2E_VERSION = "ms"
+pytest tests/e2e -v
+```
+
+Without `HMS_E2E_BASE_URL` these tests are skipped.
+
 ### Database migrations
 
 ```powershell

@@ -129,6 +129,28 @@ def test_requests_carry_the_roles_token_and_never_show_it():
     assert "secret-of" not in shown
 
 
+def test_every_ward_is_cleaned_before_the_errors_are_raised():
+    cleaned = []
+
+    class Ward:
+        def __init__(self, name, error=None):
+            self.name, self.error = name, error
+
+        def free_the_beds(self):
+            cleaned.append(self.name)
+            if self.error:
+                raise self.error
+
+    failures = [AssertionError("bed stuck"), httpx.ConnectError("refused")]
+    wards = [Ward("a", failures[0]), Ward("b"), Ward("c", failures[1]), Ward("d")]
+
+    with pytest.raises(ExceptionGroup) as raised:
+        support.free_every_ward(wards)
+
+    assert cleaned == ["a", "b", "c", "d"]
+    assert list(raised.value.exceptions) == failures
+
+
 @pytest.mark.parametrize("service", ["db", "keycloak", "rabbitmq", "billing", "monolith"])
 def test_only_the_named_ms_services_may_be_stopped(monkeypatch, service):
     calls = []
