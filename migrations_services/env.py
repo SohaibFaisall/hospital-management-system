@@ -7,7 +7,7 @@ own database, only the tables of its module and the outbox.
 from pathlib import Path
 
 from alembic import context, util
-from sqlalchemy import MetaData, engine_from_config, pool
+from sqlalchemy import MetaData, engine_from_config, make_url, pool
 
 import hms.db_models  # noqa: F401  (registers every model on Base.metadata)
 from hms.config import Settings
@@ -41,6 +41,22 @@ if not config.get_main_option("sqlalchemy.url"):
     if "database_url" not in settings.model_fields_set:
         raise util.CommandError(f"Set HMS_DATABASE_URL to the {service} service's database")
     config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+
+
+def require_own_database(url: str) -> None:
+    """Refuse a database whose name is not this service's, such as the monolith's `hms`,
+    which `.env.example` points HMS_DATABASE_URL at. The message names no password."""
+    parsed = make_url(url)
+    # libpq lets a `dbname` query parameter override the name in the path.
+    database = parsed.query.get("dbname", parsed.database) or ""
+    if not database.endswith(f"_{service}"):
+        raise util.CommandError(
+            f"Refusing to migrate the {service} service into database {database!r}: "
+            f"its name must end in _{service}"
+        )
+
+
+require_own_database(config.get_main_option("sqlalchemy.url"))
 
 
 def run_migrations_offline() -> None:

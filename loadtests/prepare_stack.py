@@ -19,6 +19,7 @@ adding a version means adding one entry to VERSIONS.
 """
 
 import argparse
+import re
 import subprocess
 import sys
 import time
@@ -78,8 +79,14 @@ def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         check=False,
     )
     if check and result.returncode != 0:
-        raise SystemExit(f"docker compose {' '.join(args)} failed:\n{result.stdout}{result.stderr}")
+        message = f"docker compose {' '.join(args)} failed:\n{result.stdout}{result.stderr}"
+        raise SystemExit(redact(message))
     return result
+
+
+def redact(text: str) -> str:
+    """Hide the password of every `scheme://user:password@host` URL in `text`."""
+    return re.sub(r"(://[^:/@\s]+:)[^@\s]+@", r"\1***@", text)
 
 
 def sql(statement: str) -> str:

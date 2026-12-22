@@ -164,3 +164,22 @@ def test_a_version_naming_a_protected_database_touches_nothing(monkeypatch, prot
         prepare(monkeypatch, "m-sync", fake)
 
     assert fake.calls == []
+
+
+def test_a_failed_command_is_reported_without_database_passwords(monkeypatch):
+    url = "postgresql+psycopg://hms_billing:hms_billing_local_dev@db:5432/hms_billing"
+
+    def fail(command, **_):
+        return subprocess.CompletedProcess(
+            command, 1, f"connecting to {url}", "amqp://hms:hms_local_dev@rabbitmq:5672/ refused"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fail)
+
+    with pytest.raises(SystemExit) as failed:
+        prepare_stack.compose("run", "-e", f"HMS_DATABASE_URL={url}", "billing")
+
+    message = str(failed.value)
+    assert "local_dev" not in message
+    assert "postgresql+psycopg://hms_billing:***@db:5432/hms_billing" in message
+    assert "amqp://hms:***@rabbitmq:5672/ refused" in message

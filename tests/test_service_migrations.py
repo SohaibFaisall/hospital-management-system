@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 import hms.db_models  # noqa: F401  (registers every model)
+from hms.config import Settings
 from hms.services.app import SERVICES, service_tables
 from hms.shared.db import Base
 from tests.conftest import PROJECT_ROOT, TEST_DATABASE_URL
@@ -234,8 +235,42 @@ def test_a_service_is_not_migrated_into_the_default_database(monkeypatch, tmp_pa
     monkeypatch.delenv("HMS_DATABASE_URL", raising=False)
     monkeypatch.chdir(tmp_path)  # no .env here
 
-    with pytest.raises(util.CommandError, match="HMS_DATABASE_URL"):
+    class UnreachableDefault(Settings):
+        # Should the guard regress, this test must not be able to reach the real `hms`.
+        database_url: str = "postgresql+psycopg://nobody@127.0.0.1:1/nothing"
+
+    monkeypatch.setattr("hms.config.Settings", UnreachableDefault)
+
+    with pytest.raises(util.CommandError, match="Set HMS_DATABASE_URL"):
         command.upgrade(service_config("billing"), "head")
+
+
+@pytest.mark.parametrize("source", ["environment", "option"])
+@pytest.mark.parametrize(
+    "target",
+    ["hms", "hms_patients", "billing", "hms_billing_old", "hms_billing?dbname=hms"],
+)
+def test_a_service_is_not_migrated_into_a_database_that_is_not_its_own(
+    monkeypatch, tmp_path, source, target
+):
+    """.env.example points HMS_DATABASE_URL at the monolith's `hms`: an easy mistake."""
+    monkeypatch.chdir(tmp_path)  # no .env here
+    # Port 1 answers nothing, so a regressed guard fails to connect and touches no data.
+    url = f"postgresql+psycopg://hms:s3cret@127.0.0.1:1/{target}"
+    if source == "environment":
+        monkeypatch.setenv("HMS_DATABASE_URL", url)
+        config = service_config("billing")
+    else:
+        monkeypatch.delenv("HMS_DATABASE_URL", raising=False)
+        config = service_config("billing", url)
+
+    with pytest.raises(util.CommandError) as refused:
+        command.upgrade(config, "head")
+
+    named = "hms" if "dbname=" in target else target
+    assert f"'{named}'" in str(refused.value)
+    assert "_billing" in str(refused.value)
+    assert "s3cret" not in str(refused.value)
 
 
 # --- Against PostgreSQL ---------------------------------------------------------------

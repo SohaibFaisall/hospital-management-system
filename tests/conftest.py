@@ -20,7 +20,7 @@ from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import make_url, select, text
 
 from hms.config import Settings
 from hms.main import create_app
@@ -33,7 +33,25 @@ from hms.shared.outbox import OutboxMessage
 from hms.shared.time import utcnow
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TEST_DATABASE_URL = os.environ.get("HMS_TEST_DATABASE_URL")
+
+
+def require_test_database(url: str | None) -> str | None:
+    """The suite empties and downgrades its PostgreSQL database, so refuse any but
+    `hms_test`: a typo must not cost the data in `hms`."""
+    if url and make_url(url).get_backend_name() == "postgresql":
+        parsed = make_url(url)
+        # libpq lets a `dbname` query parameter override the name in the path.
+        database = parsed.query.get("dbname", parsed.database)
+        if database != "hms_test":
+            raise pytest.UsageError(
+                f"HMS_TEST_DATABASE_URL names the database {database!r}; "
+                "the tests may only use 'hms_test'"
+            )
+    return url
+
+
+# The one check: every fixture that touches PostgreSQL derives its URL from this.
+TEST_DATABASE_URL = require_test_database(os.environ.get("HMS_TEST_DATABASE_URL"))
 # HMS_TEST_AUDIT_MODE=async runs the whole suite with the audit written through the outbox.
 # There is no relay or worker in-process, so tests call `drain_outbox_into_audit` before they
 # look at the audit log.
