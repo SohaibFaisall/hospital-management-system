@@ -31,6 +31,7 @@ from typing import NoReturn
 import pika
 from pika.exceptions import AMQPError
 
+from hms.services.app import SERVICES
 from hms.shared import topology
 
 REPO = Path(__file__).resolve().parent.parent
@@ -85,9 +86,14 @@ def sql(statement: str) -> str:
     return compose("exec", "-T", *DB_ADMIN, "-c", statement).stdout.strip()
 
 
+def refuse_protected(*databases: Database) -> None:
+    for database in databases:
+        if database.name in PROTECTED_DATABASES:
+            raise SystemExit(f"Refusing to touch protected database {database.name!r}")
+
+
 def recreate_database(database: Database) -> None:
-    if database.name in PROTECTED_DATABASES:
-        raise SystemExit(f"Refusing to touch protected database {database.name!r}")
+    refuse_protected(database)
     # FORCE disconnects the running application's pooled connections.
     sql(f'DROP DATABASE IF EXISTS "{database.name}" WITH (FORCE)')
     sql(f'CREATE DATABASE "{database.name}" OWNER "{database.owner}"')
@@ -129,6 +135,19 @@ def migrate_in(profile: str, service: str) -> Callable[[], None]:
         )  # fmt: skip
 
     return migrate
+
+
+def migrate_services() -> None:
+    """Each service's database gets its own baseline, run as the service's own role."""
+    for name in SERVICES:
+        role = f"hms_{name}"  # also the database; see docker/postgres/init/02-databases.sql
+        url = f"postgresql+psycopg://{role}:{role}_local_dev@db:5432/{role}"
+        # In the monolith's container, which has the same image as the services.
+        compose(
+            "--profile", "m-sync", "run", "--rm", "--no-deps", "-T",
+            "-e", f"HMS_DATABASE_URL={url}", "monolith",
+            "alembic", "-c", "alembic_services.ini", "-x", f"service={name}", "upgrade", "head",
+        )  # fmt: skip
 
 
 def load_in(service: str) -> Callable[[], str]:
@@ -175,7 +194,7 @@ def wait_for_audit_to_catch_up(database: str) -> None:
 
 def not_yet(version: str) -> Callable[[], NoReturn]:
     def step() -> NoReturn:
-        raise SystemExit(f"Version {version} is not wired up yet (Tasks 6 and 9-10 add it)")
+        raise SystemExit(f"Version {version} is not wired up yet (Task 10 adds it)")
 
     return step
 
@@ -205,11 +224,8 @@ VERSIONS: dict[str, Version] = {
     ),
     "ms": Version(
         "ms",
-        tuple(
-            Database(f"hms_{s}", f"hms_{s}")
-            for s in ("patients", "scheduling", "admissions", "billing", "audit")
-        ),
-        not_yet("ms"),
+        tuple(Database(f"hms_{s}", f"hms_{s}") for s in SERVICES),
+        migrate_services,
         not_yet("ms"),
         (),
         GATEWAY_HEALTH,
@@ -224,6 +240,7 @@ def main() -> int:
 
     if not version.services:
         not_yet(version.profile)()
+    refuse_protected(*version.databases)  # all of them, before anything is stopped
 
     print("--- stopping the application services", flush=True)
     stop_app_services()

@@ -9,9 +9,10 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 RUN mkdir -p src/hms && touch src/hms/__init__.py \
     && pip install . && pip uninstall -y hms && rm -rf src
-COPY alembic.ini ./
+COPY alembic.ini alembic_services.ini ./
 COPY src ./src
 COPY migrations ./migrations
+COPY migrations_services ./migrations_services
 RUN pip install --no-deps .
 
 RUN useradd --system --uid 10001 --no-create-home hms

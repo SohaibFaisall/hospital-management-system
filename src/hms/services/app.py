@@ -14,8 +14,26 @@ from hms.config import Settings
 from hms.services.http_directory import HttpDirectory
 from hms.shared.application import create_application, create_database, create_relay
 from hms.shared.auth import TokenVerifier, request_token
+from hms.shared.db import Base
 from hms.shared.events import EventBus
-from hms.shared.outbox import OutboxWriter
+from hms.shared.outbox import OutboxMessage, OutboxWriter
+
+SERVICES = ("patients", "scheduling", "admissions", "billing", "audit")
+
+
+def service_tables(name: str) -> set[str]:
+    """The tables of a service's database: those of its module's models, and the outbox.
+
+    Read from the mapped classes, so the module's models must have been imported: importing
+    `hms.db_models` imports them all.
+    """
+    if name not in SERVICES:
+        raise ValueError(f"Unknown service {name!r}. Valid names: {', '.join(SERVICES)}")
+    models = f"hms.modules.{name}.models"
+    owned = {m.local_table.name for m in Base.registry.mappers if m.class_.__module__ == models}
+    if not owned:
+        raise RuntimeError(f"No model of {models} is mapped: import it first")
+    return owned | {OutboxMessage.__tablename__}
 
 
 def create_service_app(

@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -129,5 +130,37 @@ def test_a_version_that_is_not_wired_up_touches_nothing(monkeypatch):
 
     with pytest.raises(SystemExit):
         prepare(monkeypatch, "ms", fake)
+
+    assert fake.calls == []
+
+
+def test_ms_migrates_each_service_database_as_its_own_role(monkeypatch):
+    fake = FakeCompose(broker_running=False)
+    monkeypatch.setattr(prepare_stack, "compose", fake)
+
+    prepare_stack.VERSIONS["ms"].migrate()
+
+    assert fake.calls == [
+        "--profile m-sync run --rm --no-deps -T"
+        f" -e HMS_DATABASE_URL=postgresql+psycopg://hms_{name}:hms_{name}_local_dev@db:5432/hms_{name}"
+        f" monolith alembic -c alembic_services.ini -x service={name} upgrade head"
+        for name in ("patients", "scheduling", "admissions", "billing", "audit")
+    ]
+
+
+@pytest.mark.parametrize("protected", sorted(prepare_stack.PROTECTED_DATABASES))
+def test_a_version_naming_a_protected_database_touches_nothing(monkeypatch, protected):
+    fake = FakeCompose(broker_running=True)
+    version = replace(
+        prepare_stack.VERSIONS["m-sync"],
+        databases=(
+            prepare_stack.Database("hms_mono", "hms"),
+            prepare_stack.Database(protected, "hms"),  # not the first one
+        ),
+    )
+    monkeypatch.setitem(prepare_stack.VERSIONS, "m-sync", version)
+
+    with pytest.raises(SystemExit, match="protected"):
+        prepare(monkeypatch, "m-sync", fake)
 
     assert fake.calls == []

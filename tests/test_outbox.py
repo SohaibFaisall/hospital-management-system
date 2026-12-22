@@ -47,8 +47,9 @@ def test_outbox_row_rolls_back_with_the_change(database):
     assert count_rows(database) == 0
 
 
-def test_outbox_table_matches_the_migration(postgres_url):
-    """alembic check, restricted to the outbox: the model and the migration agree."""
+@pytest.mark.parametrize("table", ["outbox", "audit_log"])
+def test_table_matches_the_migration(postgres_url, table):
+    """alembic check, restricted to one table: the model and the migration agree."""
     if not postgres_url:
         pytest.skip("migrations run on PostgreSQL only")
     from alembic.autogenerate import compare_metadata
@@ -64,7 +65,7 @@ def test_outbox_table_matches_the_migration(postgres_url):
                 opts={
                     "compare_type": True,
                     "include_object": lambda obj, name, type_, reflected, compare_to: (
-                        name == "outbox" if type_ == "table" else True
+                        name == table if type_ == "table" else True
                     ),
                 },
             )
