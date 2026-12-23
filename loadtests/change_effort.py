@@ -14,7 +14,8 @@ from dataclasses import dataclass
 BASE = "27a8c73"
 PARTS = ("shared", "monolith", "microservices")
 CATEGORIES = ("production", "migrations and configuration", "tests")
-PREFIXES = {
+PREFIXES = {  # the first match counts
+    "src/hms/config.py": "migrations and configuration",
     "src/": "production",
     "tests/": "tests",
     "migrations/": "migrations and configuration",
@@ -36,7 +37,7 @@ class Count:
         )
 
     def __str__(self) -> str:
-        return f"{self.files} files, +{self.added} −{self.removed}" if self.files else "none"
+        return f"{self.files} files, +{self.added} -{self.removed}" if self.files else "none"
 
 
 def category(path: str) -> str:
@@ -48,13 +49,20 @@ def category(path: str) -> str:
 
 def count(numstat: str) -> dict[str, Count]:
     """Add up the lines of `git show --numstat`, by category."""
-    totals: dict[str, Count] = {}
-    for line in numstat.splitlines():
+    return total(numstat)
+
+
+def total(*numstats: str) -> dict[str, Count]:
+    """The same for several commits together: a file that two of them change counts once."""
+    files: dict[str, set[str]] = {}
+    lines: dict[str, Count] = {}
+    for line in "".join(numstats).splitlines():
         if line:
             added, removed, path = line.split("\t")
             name = category(path)
-            totals[name] = totals.get(name, Count()) + Count(1, int(added), int(removed))
-    return totals
+            files.setdefault(name, set()).add(path)
+            lines[name] = lines.get(name, Count()) + Count(0, int(added), int(removed))
+    return {n: Count(len(files[n]), c.added, c.removed) for n, c in lines.items()}
 
 
 def parts(subjects: list[str]) -> None:
@@ -74,19 +82,25 @@ def table(branch: str) -> str:
     commits = [line.split(" ", 1) for line in log]
     parts([subject for _, subject in commits])
     # --no-renames: every path is then a plain one.
-    counts = [count(git("show", "--numstat", "--no-renames", "--format=", c)) for c, _ in commits]
+    shared, monolith, services = (
+        git("show", "--numstat", "--no-renames", "--format=", c) for c, _ in commits
+    )
+    columns = {
+        "Shared": count(shared),
+        "Monolith only": count(monolith),
+        "Microservices only": count(services),
+        "Monolith in all": total(shared, monolith),
+        "Microservices in all": total(shared, services),
+    }
     rows = [
         f"### `{branch}` ({', '.join(c for c, _ in commits)})",
         "",
-        "| | Shared | Monolith only | Microservices only |",
-        "|---|---|---|---|",
+        f"| | {' | '.join(columns)} |",
+        "|---|" + "---|" * len(columns),
     ]
     for name in CATEGORIES:
-        rows.append(
-            f"| {name.capitalize()} | "
-            + " | ".join(str(c.get(name, Count())) for c in counts)
-            + " |"
-        )
+        cells = (str(counts.get(name, Count())) for counts in columns.values())
+        rows.append(f"| {name.capitalize()} | {' | '.join(cells)} |")
     return "\n".join(rows)
 
 
