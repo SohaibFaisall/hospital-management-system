@@ -10,6 +10,7 @@ decides nothing except whether two ranges overlap.
 """
 
 import argparse
+import csv
 import json
 import re
 import statistics
@@ -32,6 +33,12 @@ METRICS = (
 )
 KEPT = r"(?<!-discarded)(?<!-replaced)"
 NOT_RECORDED = "not recorded"
+# The queue that fills while a worker is stopped. The other services have none.
+QUEUE_OF = {
+    "billing-worker": "billing.admissions",
+    "audit-worker": "audit.all",
+    "ms-audit-worker": "audit.all",
+}
 PHASES = ("healthy", "stopping", "down", "starting", "recovery")
 
 
@@ -49,10 +56,20 @@ class Range:
         return f"{self.median:.{digits}f} ({self.low:.{digits}f} to {self.high:.{digits}f})"
 
 
-def compare(first: Range, second: Range) -> str:
-    """`second` against `first`: a direction only if the ranges do not touch."""
-    if first.low <= second.high and second.low <= first.high:
+def rounding_step(milliseconds: float) -> int:
+    """Locust keeps two significant digits of a response time from 100 ms on."""
+    return 1 if milliseconds < 100 else 10 ** (len(str(int(milliseconds))) - 2)
+
+
+def compare(first: Range, second: Range, digits: int, locust_ms: bool = False) -> str:
+    """`second` against `first`: a direction only if the ranges, as printed, do not touch.
+    With `locust_ms`, they must also be more than one rounding step of Locust apart."""
+    lower, upper = sorted((first, second), key=lambda r: r.median)
+    top, bottom = round(lower.high, digits), round(upper.low, digits)
+    if bottom <= top:
         return "overlap"
+    if locust_ms and bottom - top <= rounding_step(top):
+        return "one rounding step apart"
     word = "higher" if second.median > first.median else "lower"
     if not first.median:
         return word
@@ -92,7 +109,9 @@ def tier(step: dict, key: str, shared: bool = False) -> float:
     return sum(c[key] for name, c in step["containers"].items() if (name in SHARED) == shared)
 
 
-def table(title: str, by_version: dict[str, dict[int, Range]], digits: int) -> list[str]:
+def table(
+    title: str, by_version: dict[str, dict[int, Range]], digits: int, locust_ms: bool = False
+) -> list[str]:
     lines = [
         f"### {title}",
         "",
@@ -105,7 +124,9 @@ def table(title: str, by_version: dict[str, dict[int, Range]], digits: int) -> l
     ]
     for users in by_version["m-sync"]:
         cells = [by_version[v][users].text(digits) for v in VERSIONS]
-        cells += [compare(by_version[a][users], by_version[b][users]) for a, b in PAIRS]
+        cells += [
+            compare(by_version[a][users], by_version[b][users], digits, locust_ms) for a, b in PAIRS
+        ]
         lines.append(f"| {users} | " + " | ".join(cells) + " |")
     return [*lines, ""]
 
@@ -116,13 +137,20 @@ def speed_section(runs: dict[str, list[tuple[Path, dict]]]) -> list[str]:
         "## Speed runs",
         "",
         f"Median (minimum to maximum) of the runs of each version ({counts}). The last three "
-        "columns compare two versions: `overlap` means that the ranges touch, so the runs do "
-        "not tell them apart.",
+        "columns compare two versions: `overlap` means that the ranges, as printed, touch, so the "
+        "runs do not tell them apart. `one rounding step apart` is no clear difference either: "
+        "Locust rounds response times to 1 ms below 100 ms, to 10 ms below 1 s and to 100 ms "
+        "above.",
+        "",
+        "Simulated staff wait for each answer before they go on. A slow version therefore gets "
+        "fewer requests, so throughput and response time are not independent, and CPU at 100 "
+        "and 200 staff belongs to different amounts of work. Requests per second include "
+        "failed requests.",
         "",
     ]
     for key, title, digits in METRICS:
         found = {v: per_step(r, lambda s, key=key: s[key]) for v, r in runs.items()}
-        lines += table(title, found, digits)
+        lines += table(title, found, digits, locust_ms=key.endswith("_ms"))
     lines += table(
         "Application-tier CPU, % of one core",
         {v: per_step(r, lambda s: tier(s, "cpu_mean")) for v, r in runs.items()},
@@ -244,15 +272,29 @@ def lag_section(results: Path, date: str) -> list[str]:
     return lines
 
 
+def queue_empty_after(folder: Path, fault: dict[str, Any]) -> float | None:
+    """Seconds from the worker's return to the first sample in which its queue was empty."""
+    queue, back = QUEUE_OF[fault["service"]], fault["times"]["back"]
+    with (folder / "backlog.csv").open(encoding="utf-8", newline="") as file:
+        for row in csv.DictReader(file):
+            if float(row["t"]) >= back and row[queue] == "0":
+                return float(row["t"]) - back
+    return None
+
+
 def fault_section(results: Path, date: str) -> list[str]:
     lines = [
         "## Fault runs",
         "",
-        "50 staff, one run each.",
+        "50 staff, one run each. Both times count from the return of the stopped service. The "
+        "first ends when every event written before the return was processed. The second ends "
+        "when the worker's queue was first seen empty (one sample a second, messages ready); "
+        "new events kept arriving, so it is later. `patients` has no queue.",
         "",
         "| Stopped | Version | Failed while down | Failed healthy / recovery | "
-        "Backlog clear after return, s | Events | Lost | Discharged | Without invoice | Chain |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
+        "Events from before the return processed after, s | Queue first empty after, s | "
+        "Events | Lost | Discharged | Without invoice | Chain |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     detail: list[str] = []
     for folder in folders(results, date, rf"fault-.+{KEPT}"):
@@ -263,11 +305,17 @@ def fault_section(results: Path, date: str) -> list[str]:
 
         drain, lost = fault["drain_after_back_s"], fault["lost"]
         missing, chain = fault["invoices_missing"], fault["chain"]
+        if fault["service"] in QUEUE_OF:
+            empty = queue_empty_after(folder, fault)
+            emptied = "not seen empty" if empty is None else f"{empty:.1f}"
+        else:
+            emptied = "-"
         lines.append(
             f"| `{fault['service']}` | {NAMES[fault['version']]} | "
             f"{total('down', 'failures')} of {total('down', 'requests')} | "
             f"{total('healthy', 'failures')} / {total('recovery', 'failures')} | "
-            f"{'not cleared' if drain is None else f'{drain:.1f}'} | {fault['published']} | "
+            f"{'not cleared' if drain is None else f'{drain:.1f}'} | {emptied} | "
+            f"{fault['published']} | "
             f"{'unknown' if lost is None else sum(map(len, lost.values()))} | "
             f"{fault['discharged']} | {'unknown' if missing is None else len(missing)} | "
             f"{'valid' if chain and chain['valid'] else 'NOT VALID'} |"
@@ -301,7 +349,9 @@ def sources(results: Path, date: str) -> list[str]:
         "## Folders",
         "",
         "Other programs: CPU of everything outside the test, % of one core; mean over the run "
-        "and in the busiest 60 s.",
+        "and in the busiest 60 s. End check: for M-async and MS, every event has its audit entry, "
+        "the hash chain is valid, and no invoice is missing or repeated. M-sync has no outbox to "
+        "compare, so only its chain and missing invoices were checked.",
         "",
         "| Folder | Commit | Clean code | Image | End check | Other programs, mean / busiest |",
         "|---|---|---|---|---|---:|",
