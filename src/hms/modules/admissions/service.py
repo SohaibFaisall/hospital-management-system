@@ -166,6 +166,7 @@ class AdmissionsService:
             attending_practitioner_id=data.attending_practitioner_id,
             current_bed_id=bed.id,
             reason=data.reason,
+            emergency=data.emergency,
         )
         self.session.add(admission)
         self._flush_or_conflict()  # assigns admission.id
@@ -182,6 +183,7 @@ class AdmissionsService:
                 ward_type=self._ward_type(bed),
                 bed_id=bed.id,
                 attending_practitioner_id=admission.attending_practitioner_id,
+                emergency=admission.emergency,
             ),
             self.session,
         )

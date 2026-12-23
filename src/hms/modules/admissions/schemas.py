@@ -63,6 +63,7 @@ class AdmissionCreate(BaseModel):
     bed_id: str = Field(min_length=1, max_length=36)
     attending_practitioner_id: str | None = Field(default=None, max_length=36)
     reason: str = Field(min_length=1, max_length=500)
+    emergency: bool = False
 
 
 class TransferRequest(BaseModel):
@@ -96,6 +97,7 @@ class AdmissionRead(BaseModel):
     current_bed_id: str
     status: AdmissionStatus
     reason: str
+    emergency: bool
     admitted_at: UtcDatetime
     discharged_at: UtcDatetime | None
     disposition: Disposition | None

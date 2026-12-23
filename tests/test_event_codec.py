@@ -161,3 +161,23 @@ def test_deliver_skips_catch_all_handlers():
     seen.clear()
     bus.publish(event, session=None)  # type: ignore[arg-type]
     assert seen == ["catch-all", "specific"]
+
+
+def test_an_admission_stored_before_the_emergency_field_still_decodes():
+    import json
+
+    event = PatientAdmitted(
+        admission_id="m1",
+        patient_id="p1",
+        ward_id="w1",
+        ward_type="icu",
+        bed_id="b1",
+        attending_practitioner_id=None,
+        emergency=True,
+    )
+    body = json.loads(event_codec.encode(event))
+    assert body["payload"].pop("emergency") is True
+
+    decoded = event_codec.decode(json.dumps(body).encode())
+
+    assert decoded.emergency is False

@@ -54,10 +54,12 @@ from hms.shared.time import as_utc, to_utc_naive
 logger = logging.getLogger(__name__)
 
 ADMISSION_FEE = "ADMISSION"
+EMERGENCY_FEE = "EMERGENCY"
 
 # Synthetic prices in pence. The migration seeds the same list into real databases.
 DEFAULT_TARIFFS: dict[str, tuple[str, int]] = {
     ADMISSION_FEE: ("Admission fee", 25_000),
+    EMERGENCY_FEE: ("Emergency admission fee", 15_000),
     "BED_DAY_GENERAL": ("Bed day, general ward", 40_000),
     "BED_DAY_ICU": ("Bed day, intensive care", 180_000),
     "BED_DAY_MATERNITY": ("Bed day, maternity", 50_000),
@@ -103,7 +105,9 @@ class BillingSaga:
     def on_admitted(self, event: PatientAdmitted, session: Session) -> None:
         # Fail fast: if this ward type can't be billed, refuse now, not at discharge.
         _tariff(session, bed_day_code(event.ward_type))
-        fee = _tariff(session, ADMISSION_FEE)
+        fees = [_tariff(session, ADMISSION_FEE)]
+        if event.emergency:
+            fees.append(_tariff(session, EMERGENCY_FEE))
         at = to_utc_naive(event.occurred_at)
 
         account = BillingAccount(
@@ -115,7 +119,8 @@ class BillingSaga:
         session.add(account)
         session.flush()
         session.add(StaySegment(account_id=account.id, ward_type=event.ward_type, started_at=at))
-        _add_line(session, account, fee, quantity=1, service_date=self._local_date(at))
+        for fee in fees:
+            _add_line(session, account, fee, quantity=1, service_date=self._local_date(at))
 
     def on_transferred(self, event: PatientTransferred, session: Session) -> None:
         _tariff(session, bed_day_code(event.to_ward_type))

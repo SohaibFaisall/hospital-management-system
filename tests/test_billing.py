@@ -313,3 +313,61 @@ def test_cancellation_after_transfers_still_voids(client):
     account = account_for(client, {"patient_id": patient_id})
 
     assert (account["status"], account["total_minor"]) == ("void", 0)
+
+
+# --- Emergency admissions ------------------------------------------------------
+
+
+def emergency(patient_id: str) -> PatientAdmitted:
+    return PatientAdmitted(
+        occurred_at=at(10, 10),
+        admission_id="adm-4",
+        patient_id=patient_id,
+        ward_id="w",
+        ward_type="general",
+        bed_id="b1",
+        attending_practitioner_id=None,
+        emergency=True,
+    )
+
+
+def test_an_emergency_admission_is_charged_a_second_fee(client):
+    patient_id = register_patient(client)["id"]
+    deliver(client, emergency(patient_id))
+
+    account = account_for(client, {"patient_id": patient_id})
+
+    assert [(line["code"], line["amount_minor"]) for line in account["lines"]] == [
+        ("ADMISSION", ADMISSION_FEE),
+        ("EMERGENCY", 15_000),
+    ]
+
+
+@only_in_sync_audit_mode
+def test_an_emergency_admission_delivered_twice_is_charged_once(client):
+    patient_id = register_patient(client)["id"]
+    admitted = emergency(patient_id)
+    deliver(client, admitted, admitted)
+
+    account = account_for(client, {"patient_id": patient_id})
+
+    assert account["total_minor"] == ADMISSION_FEE + 15_000
+
+
+def test_a_cancelled_emergency_admission_owes_nothing(client):
+    patient_id = register_patient(client)["id"]
+    deliver(
+        client,
+        emergency(patient_id),
+        AdmissionCancelled(
+            occurred_at=at(10, 11),
+            admission_id="adm-4",
+            patient_id=patient_id,
+            bed_id="b1",
+            reason="Entered in error",
+        ),
+    )
+
+    account = account_for(client, {"patient_id": patient_id})
+
+    assert (account["status"], account["total_minor"]) == ("void", 0)

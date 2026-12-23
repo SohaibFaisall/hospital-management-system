@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from hms.shared.db import Base
@@ -118,6 +118,8 @@ class Admission(Base):
     current_bed_id: Mapped[str] = mapped_column(ForeignKey("beds.id"))
     status: Mapped[str] = mapped_column(String(20), default=AdmissionStatus.ADMITTED)
     reason: Mapped[str] = mapped_column(String(500))
+    # The database has the default too, for a process that does not know the column yet.
+    emergency: Mapped[bool] = mapped_column(default=False, server_default=false())
     admitted_at: Mapped[datetime] = mapped_column(default=utcnow_naive)
     discharged_at: Mapped[datetime | None]
     disposition: Mapped[str | None] = mapped_column(String(30))

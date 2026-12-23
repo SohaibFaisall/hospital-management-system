@@ -17,6 +17,7 @@ class PatientAdmitted(DomainEvent):
     ward_type: str  # carried so consumers (billing) needn't query Admissions
     bed_id: str
     attending_practitioner_id: str | None
+    emergency: bool = False  # events stored before this field have none
 
     @property
     def subject_id(self) -> str:

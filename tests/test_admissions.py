@@ -256,3 +256,15 @@ def test_inpatient_journey_lands_in_the_patient_audit_trail(client):
     ]
     drain_outbox_into_audit(client.app)
     assert client.get("/audit/verify").json()["valid"] is True
+
+
+def test_an_admission_is_an_emergency_only_when_marked(client):
+    beds = [bed["id"] for bed in create_ward(client)["beds"]]
+    amina = register_patient(client)["id"]
+    bilal = register_patient(client, given_name="Bilal", gender="male")["id"]
+
+    first = admit(client, amina, beds[0], emergency=True).json()
+    second = admit(client, bilal, beds[1]).json()
+
+    assert [first["emergency"], second["emergency"]] == [True, False]
+    assert client.get(f"/admissions/{first['id']}").json()["emergency"] is True
