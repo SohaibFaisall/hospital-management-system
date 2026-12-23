@@ -40,6 +40,8 @@ class SchedulingService:
 
         if not self.directory.patient_exists(self.session, data.patient_id):
             raise NotFoundError(f"Patient {data.patient_id} not found")
+        if self.directory.patient_is_admitted(self.session, data.patient_id):
+            raise ConflictError("Patient is currently admitted")
 
         # Lock the practitioner row so two concurrent bookings for the same doctor
         # are serialised. PostgreSQL enforces this; SQLite ignores FOR UPDATE.

@@ -18,6 +18,8 @@ class Directory(Protocol):
 
     def practitioner_exists(self, session: Session, practitioner_id: str) -> bool: ...
 
+    def patient_is_admitted(self, session: Session, patient_id: str) -> bool: ...
+
 
 @dataclass
 class CallBudget:

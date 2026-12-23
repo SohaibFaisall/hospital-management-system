@@ -1,6 +1,9 @@
 from datetime import UTC, datetime, timedelta, timezone
 
+import pytest
+
 from tests.conftest import add_practitioner, register_patient, tomorrow_at
+from tests.test_admissions import admit, create_ward
 
 
 def book(client, patient_id, practitioner_id, start, minutes=15):
@@ -143,3 +146,35 @@ def test_list_practitioner_day(client):
 
     starts = [datetime.fromisoformat(a["start_at"]) for a in response.json()]
     assert starts == [tomorrow_at(9), tomorrow_at(14)]
+
+
+# --- Patients in hospital --------------------------------------------------------
+
+
+def test_a_patient_in_hospital_cannot_be_booked(client):
+    patient = register_patient(client)
+    doctor = add_practitioner(client)
+    bed = create_ward(client)["beds"][0]
+    assert admit(client, patient["id"], bed["id"]).status_code == 201
+
+    response = book(client, patient["id"], doctor["id"], tomorrow_at(9))
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "Patient is currently admitted"
+
+
+@pytest.mark.parametrize(
+    ("ending", "body"),
+    [("discharge", {"disposition": "home"}), ("cancel", {"reason": "Entered in error"})],
+)
+def test_a_patient_can_be_booked_again_after_the_stay(client, ending, body):
+    patient = register_patient(client)
+    doctor = add_practitioner(client)
+    bed = create_ward(client)["beds"][0]
+    stay = admit(client, patient["id"], bed["id"]).json()
+    ended = client.post(f"/admissions/{stay['id']}/{ending}", json=body)
+    assert ended.status_code == 200, ended.text
+
+    response = book(client, patient["id"], doctor["id"], tomorrow_at(9))
+
+    assert response.status_code == 201, response.text
