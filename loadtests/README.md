@@ -70,6 +70,18 @@ The comparison measured commits `23c462e` and `b33b96d`, with one and the same i
 fixed hostname and named volume, the default of `SYNTHEA_DIR` (both in `compose.yaml`) and
 `hide_parameters` in `src/hms/shared/db.py` were changed after it and were not measured.
 
+Before publication, the Phase 2 history was rewritten to take the program names and a personal
+folder path out of the older commits, which gave the commits new IDs. The recorded files keep the
+IDs from the day of the run. In the measured commits, the rewrite changed only the default of
+`SYNTHEA_DIR` in `compose.yaml` and one line of the implementation plan:
+
+| Recorded ID | Same commit in this repository |
+|---|---|
+| `e974d36` | `92df918` |
+| `14b1fd2` | `ca24699` |
+| `23c462e` | `6cfa7e5` |
+| `b33b96d` | `617e592` |
+
 ## Repeating the comparison
 
 1. Build the images once: `docker compose --profile <version> build`. Then change nothing until
