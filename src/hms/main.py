@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
 from hms.config import Settings, get_settings
+from hms.modules.admissions import public as admissions
 from hms.modules.admissions.api import router as admissions_router
 from hms.modules.audit import service as audit
 from hms.modules.audit.api import router as audit_router
@@ -29,6 +30,9 @@ class LocalDirectory:
 
     def practitioner_exists(self, session: Session, practitioner_id: str) -> bool:
         return scheduling.practitioner_exists(session, practitioner_id)
+
+    def patient_is_admitted(self, session: Session, patient_id: str) -> bool:
+        return admissions.patient_is_admitted(session, patient_id)
 
 
 def create_event_bus(settings: Settings) -> EventBus:
