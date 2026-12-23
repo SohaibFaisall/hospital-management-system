@@ -148,24 +148,49 @@ alembic check                                              # models and migratio
 
 ### Upgrading from Phase 1
 
-Phase 2 needs new databases and a new column, `recorded_at`, in the audit log. Without the column,
-every audited request fails. Your data in `hms` is kept.
+Phase 2 needs a new package (`pika`), new databases and a new column, `recorded_at`, in the audit
+log. Without the column, every audited request fails. Your data in `hms` is kept.
+
+Stop the API, check out the Phase 2 code and run this in the project folder:
 
 ```powershell
-# 1. Stop the API, then back up. Check that the file is there before you go on.
+# 1. Back up. Check that hms.dump is there and not empty before you go on.
 docker compose up -d --wait db
 docker compose exec db pg_dump -U hms -d hms -Fc -f /tmp/hms.dump
 docker compose cp db:/tmp/hms.dump ./hms.dump
+docker compose exec db rm /tmp/hms.dump
 
 # 2. Create the new databases and roles. PostgreSQL runs this file by itself only on an empty volume.
 docker compose exec db psql -U hms -d postgres -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/02-databases.sql
 
-# 3. Upgrade the hms database
+# 3. Install the new packages
+.venv\Scripts\activate
+pip install -e ".[dev]"
+
+# 4. Upgrade the hms database
 alembic upgrade head
 ```
 
-To go back, restore the backup into a new, empty database with `pg_restore`. The backup holds
-your data, so keep it out of git.
+The backup holds your data, so keep it out of git (`*.dump` is ignored).
+
+**Going back.** Phase 1 code cannot write to an upgraded database: it does not fill `recorded_at`,
+which must not be empty. So restore the backup into a database of its own and use that. Changes
+made after the backup are not in it.
+
+```powershell
+docker compose exec db createdb -U hms hms_phase1
+docker compose cp ./hms.dump db:/tmp/hms.dump
+docker compose exec db pg_restore -U hms -d hms_phase1 --exit-on-error /tmp/hms.dump
+docker compose exec db rm /tmp/hms.dump
+
+git checkout 4a99ac7   # the last commit of Phase 1
+.venv\Scripts\activate
+pip install -e ".[dev]"
+$env:HMS_DATABASE_URL = "postgresql+psycopg://hms:hms_local_dev@127.0.0.1:5433/hms_phase1"
+uvicorn hms.main:create_app --factory --reload
+```
+
+`$env:` lasts only for this window. To keep the setting, put `HMS_DATABASE_URL=...` in `.env`.
 
 ### If the broker's volume is lost
 
@@ -174,25 +199,98 @@ the volume itself is lost, so are the events that waited in the queues and the d
 outbox has marked them as sent, so nothing resends them by itself, and `/audit/verify` still says
 "valid": it cannot see an entry that was never written.
 
-The outbox still has these events. To send them again, clear `sent_at`:
+The outbox still has every event. The steps below send **all** of them again. That only costs time:
+the audit log and Billing ignore an event they have already handled. Do not pick only the newest
+events, because older ones may have waited behind a stopped worker or as dead letters.
 
-1. Stop the application containers of the version, both the services and the workers. Nothing
-   new can then overtake the old events.
-2. Start the broker. If the services ran after the loss, purge `audit.all` and
-   `billing.admissions` (`rabbitmqctl purge_queue <name>`): their events are sent again too.
-3. In every database with an outbox (`hms_mono` for M-async, the five `hms_<service>` ones for
-   MS), pick a time well before the loss and run:
-   `UPDATE outbox SET sent_at = NULL WHERE sent_at >= '<time>';`
-4. Start the containers again.
+**1. Stop the application**, so that nothing new overtakes the old events:
 
-Too many rows only cost time: the audit log and Billing both ignore an event they have already
-handled. The limits:
+```powershell
+# microservices
+docker compose --profile ms stop ms-gateway patients scheduling admissions billing audit billing-worker ms-audit-worker
+# or M-async
+docker compose --profile m-async stop gateway monolith-async audit-worker
+```
 
-- **Audit:** resent events join the end of the chain. `occurred_at` still says when the action
-  happened.
-- **Billing:** if a transfer was lost and the discharge after it was already billed, the resent
-  transfer is refused and goes to the dead-letter queue. The invoice keeps the old ward type.
-- An event that was in a dead-letter queue goes back there unless its cause has been fixed.
+**2. Mark every event as not sent:**
+
+```powershell
+# microservices
+foreach ($name in "patients", "scheduling", "admissions", "billing", "audit") {
+    docker compose exec db psql -U hms -d "hms_$name" -c "UPDATE outbox SET sent_at = NULL WHERE sent_at IS NOT NULL"
+}
+# or M-async
+docker compose exec db psql -U hms -d hms_mono -c "UPDATE outbox SET sent_at = NULL WHERE sent_at IS NOT NULL"
+```
+
+**3. Microservices only: look for stays that Billing would get wrong.** Billing needs the events of
+a stay in order. If a transfer was lost and a *later* event of the same stay was handled, the lost
+transfer now arrives too late. While the stay is open, Billing accepts it, and the invoice will be
+wrong without any error. This lists such stays and changes nothing:
+
+```powershell
+@'
+\copy (SELECT id, event_id, convert_from(body, 'UTF8')::jsonb -> 'payload' ->> 'admission_id' FROM outbox WHERE routing_key IN ('admissions.PatientAdmitted', 'admissions.PatientTransferred', 'admissions.PatientDischarged', 'admissions.AdmissionCancelled')) TO '/tmp/stay_events.txt'
+\connect hms_billing
+CREATE TEMP TABLE stay_events (id bigint, event_id text, admission_id text);
+\copy stay_events FROM '/tmp/stay_events.txt'
+SELECT status, admission_id, total_minor FROM billing_accounts a
+WHERE status <> 'void' AND EXISTS (
+    SELECT FROM stay_events lost JOIN stay_events later USING (admission_id)
+    WHERE admission_id = a.admission_id AND later.id > lost.id
+      AND lost.event_id NOT IN (SELECT event_id FROM billing_processed_events)
+      AND later.event_id IN (SELECT event_id FROM billing_processed_events));
+'@ | docker compose exec -T db psql -U hms -d hms_admissions -v ON_ERROR_STOP=1
+```
+
+- **No rows:** go on with step 4.
+- **`open`:** remove Billing's copy of the stay, as below, once per stay. Step 5 then sends all its
+  events in order and Billing builds the account again, at today's prices. An open stay has no
+  invoice and no payments yet. If the transfer was a dead letter, fix its cause first (for example
+  a missing tariff).
+- **`invoiced` or `paid`:** the resent transfer is refused and goes to `billing.admissions.dead`.
+  The invoice does not include that transfer. Compare it with the bed history in
+  `GET /admissions/{id}`. The system cannot correct an issued invoice.
+
+```powershell
+@'
+\set stay '<admission_id>'
+BEGIN;
+CREATE TEMP TABLE account AS SELECT id FROM billing_accounts WHERE admission_id = :'stay' AND status = 'open';
+CREATE TEMP TABLE stay_events (id bigint, event_id text, admission_id text);
+\copy stay_events FROM '/tmp/stay_events.txt'
+DELETE FROM billing_processed_events WHERE EXISTS (SELECT FROM account)
+    AND event_id IN (SELECT event_id FROM stay_events WHERE admission_id = :'stay');
+DELETE FROM billing_charge_lines WHERE account_id IN (SELECT id FROM account);
+DELETE FROM billing_stay_segments WHERE account_id IN (SELECT id FROM account);
+DELETE FROM billing_accounts WHERE id IN (SELECT id FROM account);
+COMMIT;
+'@ | docker compose exec -T db psql -U hms -d hms_billing -v ON_ERROR_STOP=1
+```
+
+**4. Start the broker and empty its two work queues.** Events that arrived after the loss would
+otherwise come before the older ones. Step 2 made sure that they are sent again. An error "not
+found" is fine: a new broker has no queues yet.
+
+```powershell
+docker compose up -d --wait rabbitmq
+docker compose exec rabbitmq rabbitmqctl purge_queue audit.all
+docker compose exec rabbitmq rabbitmqctl purge_queue billing.admissions
+docker compose exec db rm -f /tmp/stay_events.txt   # the list from step 3
+```
+
+**5. Start the application again:**
+
+```powershell
+# microservices
+docker compose --profile ms up -d
+# or M-async
+docker compose --profile m-async up -d
+```
+
+What stays different afterwards: resent events join the end of the audit chain (`occurred_at`
+still says when the action happened), and a dead letter becomes one again unless its cause has been
+fixed. In M-async, billing is part of the request, so only the audit log is affected.
 
 ### Demo users
 
