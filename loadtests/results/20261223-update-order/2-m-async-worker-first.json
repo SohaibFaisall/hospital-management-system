@@ -1,0 +1,328 @@
+{
+  "scenario": "2-m-async-worker-first",
+  "feature": 2,
+  "version": "m-async",
+  "finished": "2026-12-23T14:17:38+00:00",
+  "steps": [
+    {
+      "step": "start: everything old",
+      "images": {
+        "audit-worker": "hms:effort-base",
+        "monolith-async": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 65000,
+          "actual": 65000
+        }
+      ],
+      "notes": [
+        "emergency flag ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "migrate monolith-async",
+      "images": {
+        "audit-worker": "hms:effort-base",
+        "monolith-async": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 65000,
+          "actual": 65000
+        }
+      ],
+      "notes": [
+        "emergency flag ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "update audit-worker",
+      "images": {
+        "audit-worker": "hms:effort-2",
+        "monolith-async": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 65000,
+          "actual": 65000
+        }
+      ],
+      "notes": [
+        "emergency flag ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "update monolith-async",
+      "images": {
+        "audit-worker": "hms:effort-2",
+        "monolith-async": "hms:effort-2"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 80000,
+          "actual": 80000
+        }
+      ],
+      "notes": [
+        "emergency flag stored"
+      ],
+      "problems": []
+    }
+  ]
+}

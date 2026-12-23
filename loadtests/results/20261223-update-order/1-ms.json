@@ -1,0 +1,140 @@
+{
+  "scenario": "1-ms",
+  "feature": 1,
+  "version": "ms",
+  "finished": "2026-12-23T14:07:29+00:00",
+  "steps": [
+    {
+      "step": "start: everything old",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "read patient",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "read patient",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [],
+      "notes": [
+        "contact ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "migrate patients",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "read patient",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "read patient",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [],
+      "notes": [
+        "contact ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "update patients",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-1",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "read patient",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "read patient",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [],
+      "notes": [
+        "contact returned"
+      ],
+      "problems": []
+    }
+  ]
+}

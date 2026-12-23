@@ -169,4 +169,4 @@ and [how to repeat it](../../loadtests/README.md#repeating-the-comparison).
 | Audit and invoice delay | seconds from the action to the entry or invoice | Done: [ADR-0013](../adr/0013-asynchronous-audit.md#evidence) |
 | Service failure | failed requests, lost events, time to catch up | Done for Patients and the two workers, clean stops only: [ADR-0012](../adr/0012-microservices-decomposition.md#stopping-one-service) |
 | Mass-casualty admissions | error rate under burst load | Not done |
-| Change effort | files/LOC touched to add one feature | Not done |
+| Change effort | files and lines, processes to update, damage in the wrong order | Done for three small features: [ADR-0014](../adr/0014-change-effort.md) |

@@ -37,6 +37,19 @@ at 200 staff, throughput and p95 are not independent.
   caused no failed request and lost no event. Stopping Patients made admissions and appointments
   fail too. Each fault was tested once.
 
+**Change effort.** Three small features were then built in both versions:
+
+| Feature | Lines added, monolith | Lines added, MS | Processes to update in MS |
+|---|---:|---:|---:|
+| Emergency contact (inside one module) | 41 | 41 | 1 |
+| Emergency fee (one module tells another) | 64 | 86 | 3 |
+| No booking while in hospital (one module asks another) | 22 | 49 | 2 |
+
+Lines of production code, migrations and configuration, without tests. A change inside one module
+cost the same. A change across modules cost more, and it had to be rolled out in the right order: in
+the wrong one, stays got **no invoice although every request succeeded**, or every booking was
+refused ([ADR-0014](docs/adr/0014-change-effort.md)).
+
 These numbers describe this system on this laptop, not microservices in general. Read the details
 and the limits in [ADR-0012](docs/adr/0012-microservices-decomposition.md) and
 [ADR-0013](docs/adr/0013-asynchronous-audit.md), or see
@@ -434,7 +447,9 @@ calls and broker messages.
 - [x] **Phase 1d:** Synthea synthetic data import
 - [x] **Phase 1e:** Load-test baseline (Locust): found and fixed a pool deadlock; the audit chain is the measured ceiling ([results](loadtests/README.md))
 - [x] **Phase 2:** The same modules as services, with a transactional outbox and a broker, and the three versions compared
-- [ ] **Phase 3:** Chaos tests, observability, written report
+- [ ] **Phase 3:**
+  - [x] Change effort: three features built in both versions and rolled out in different orders ([ADR-0014](docs/adr/0014-change-effort.md))
+  - [ ] Crash tests, observability, written report
 
 ## Documentation
 
@@ -452,3 +467,4 @@ calls and broker messages.
 - [ADR-0011: Commit before serialising, bound audit waits](docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md)
 - [ADR-0012: Split into five services on the monolith's budget](docs/adr/0012-microservices-decomposition.md)
 - [ADR-0013: Write the audit log in the background](docs/adr/0013-asynchronous-audit.md)
+- [ADR-0014: What a change costs in each version](docs/adr/0014-change-effort.md)

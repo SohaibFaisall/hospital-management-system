@@ -1,0 +1,527 @@
+{
+  "scenario": "2-ms-admissions-first",
+  "feature": 2,
+  "version": "ms",
+  "finished": "2026-12-23T14:15:42+00:00",
+  "steps": [
+    {
+      "step": "start: everything old",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 65000,
+          "actual": 65000
+        }
+      ],
+      "notes": [
+        "emergency flag ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "migrate billing",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 65000,
+          "actual": 65000
+        }
+      ],
+      "notes": [
+        "emergency flag ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "migrate admissions",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 65000,
+          "actual": 65000
+        }
+      ],
+      "notes": [
+        "emergency flag ignored"
+      ],
+      "problems": []
+    },
+    {
+      "step": "update admissions",
+      "images": {
+        "admissions": "hms:effort-2",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 2,
+        "billing.admissions.dead": 4
+      },
+      "unaudited": 2,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": null
+        },
+        {
+          "name": "emergency stay",
+          "expected": 80000,
+          "actual": null
+        }
+      ],
+      "notes": [
+        "emergency flag stored"
+      ],
+      "problems": [
+        "2 dead letters in audit.all.dead",
+        "4 dead letters in billing.admissions.dead",
+        "2 events without an audit entry",
+        "normal stay has no invoice",
+        "emergency stay has no invoice"
+      ]
+    },
+    {
+      "step": "update billing-worker",
+      "images": {
+        "admissions": "hms:effort-2",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-2",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 2,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 2,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 80000,
+          "actual": 80000
+        }
+      ],
+      "notes": [
+        "emergency flag stored"
+      ],
+      "problems": [
+        "2 dead letters in audit.all.dead",
+        "2 events without an audit entry"
+      ]
+    },
+    {
+      "step": "update ms-audit-worker",
+      "images": {
+        "admissions": "hms:effort-2",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-2",
+        "ms-audit-worker": "hms:effort-2",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (normal stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        },
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add ward",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "add bed",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "admit (emergency stay)",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "discharge",
+          "status": 200,
+          "expected": 200
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [
+        {
+          "name": "normal stay",
+          "expected": 65000,
+          "actual": 65000
+        },
+        {
+          "name": "emergency stay",
+          "expected": 80000,
+          "actual": 80000
+        }
+      ],
+      "notes": [
+        "emergency flag stored"
+      ],
+      "problems": []
+    }
+  ]
+}

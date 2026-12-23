@@ -1,0 +1,122 @@
+{
+  "scenario": "3-ms-scheduling-first",
+  "feature": 3,
+  "version": "ms",
+  "finished": "2026-12-23T14:26:15+00:00",
+  "steps": [
+    {
+      "step": "start: everything old",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-base"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "book",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "book a patient in hospital",
+          "status": 201,
+          "expected": 201
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [],
+      "notes": [],
+      "problems": []
+    },
+    {
+      "step": "update scheduling",
+      "images": {
+        "admissions": "hms:effort-base",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-3"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "book",
+          "status": 503,
+          "expected": 201
+        },
+        {
+          "name": "book a patient in hospital",
+          "status": 503,
+          "expected": 409
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [],
+      "notes": [],
+      "problems": [
+        "book answered 503 instead of 201",
+        "book a patient in hospital answered 503 instead of 409"
+      ]
+    },
+    {
+      "step": "update admissions",
+      "images": {
+        "admissions": "hms:effort-3",
+        "audit": "hms:effort-base",
+        "billing": "hms:effort-base",
+        "billing-worker": "hms:effort-base",
+        "ms-audit-worker": "hms:effort-base",
+        "patients": "hms:effort-base",
+        "scheduling": "hms:effort-3"
+      },
+      "requests": [
+        {
+          "name": "register",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "book",
+          "status": 201,
+          "expected": 201
+        },
+        {
+          "name": "book a patient in hospital",
+          "status": 409,
+          "expected": 409
+        }
+      ],
+      "dead_letters": {
+        "audit.all.dead": 0,
+        "billing.admissions.dead": 0
+      },
+      "unaudited": 0,
+      "bills": [],
+      "notes": [],
+      "problems": []
+    }
+  ]
+}

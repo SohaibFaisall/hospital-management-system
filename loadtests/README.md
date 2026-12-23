@@ -52,6 +52,7 @@ signing keys and opens connections), then runs each step for 60 s. Results go to
 | [`20261220-181532-after-fix`](results/20261220-181532-after-fix/summary.md) | 97 req/s at 200 staff, no failures; the audit chain is the ceiling |
 | [`20261221-152428-m-sync`](results/20261221-152428-m-sync/summary.md) | A first run in Docker, before Phase 2 was finished; not part of the comparison |
 | [`20261223-063500-comparison`](results/20261223-063500-comparison.md) | **The comparison of all three versions**: every table, and the list of its 16 folders |
+| [`20261223-update-order`](results/20261223-update-order/summary.md) | Three features rolled out one process at a time, in different orders ([ADR-0014](../docs/adr/0014-change-effort.md)) |
 
 The first two are analysed in [ADR-0011](../docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md),
 the comparison in [ADR-0012](../docs/adr/0012-microservices-decomposition.md) and
@@ -114,6 +115,28 @@ If you record program names in that file, run `generalise_programs.py` before yo
 
 Take speed figures only from runs **without** `--lag-probe`. The probe added 2.0 to 2.5 requests
 per second in the steps it completed, and more in MS than in the monolith.
+
+## Change effort
+
+Count the lines of the three feature branches:
+
+```powershell
+python loadtests/change_effort.py effort/1-emergency-contact effort/2-emergency-fee effort/3-no-booking-while-admitted
+```
+
+To repeat the update runs, in Git Bash:
+
+1. Keep your current image: `docker tag hms:dev hms:measured`.
+2. Build the images from the commits, not from the working folder:
+   `git archive 27a8c73 | docker build -t hms:effort-base -`, and in the same way `hms:effort-1`,
+   `hms:effort-2` and `hms:effort-3` from the three branches.
+3. `docker tag hms:effort-base hms:dev`, because every process starts on the old image.
+4. `python loadtests/update_order.py --out loadtests/results/<name> <scenario> ...`. Every scenario
+   first resets the measurement databases with `prepare_stack.py`, which takes about 4 minutes.
+5. Afterwards, `docker tag hms:measured hms:dev`, and run `prepare_stack.py` for each version you
+   want to use: the databases are still at the feature's migration.
+
+`hms:dev` is the base **without** any feature. Do not run other tests of the stack in between.
 
 ## Docker stack
 
