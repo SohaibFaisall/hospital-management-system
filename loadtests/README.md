@@ -68,7 +68,8 @@ Nothing else in the recorded files was changed.
 
 The comparison measured commits `23c462e` and `b33b96d`, with one and the same image; the broker's
 fixed hostname and named volume, the default of `SYNTHEA_DIR` (both in `compose.yaml`) and
-`hide_parameters` in `src/hms/shared/db.py` were changed after it and were not measured.
+`hide_parameters` in `src/hms/shared/db.py` were changed after it and were not measured. The same
+is true of the way Billing places a transfer in a stay (`src/hms/modules/billing/service.py`).
 
 Before publication, the Phase 2 history was rewritten to take the program names and a personal
 folder path out of the older commits, which gave the commits new IDs. The recorded files keep the

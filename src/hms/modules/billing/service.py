@@ -1,7 +1,7 @@
 """Billing: a choreographed saga driven by admission events.
 
     PatientAdmitted      -> open account, start a stay segment, charge the admission fee
-    PatientTransferred   -> close the segment, start one in the new ward type
+    PatientTransferred   -> split the segment at the time of the move: new ward type from then
     PatientDischarged    -> close the segment, charge bed days (midnight census), issue invoice
     AdmissionCancelled   -> compensate: void the account, nothing is owed
     (payments via API)   -> when the balance reaches zero, the invoice is paid
@@ -122,10 +122,18 @@ class BillingSaga:
         account = _lock_account(session, event.admission_id)
         if account is None:
             return
-        at = to_utc_naive(event.occurred_at)
-        _open_segment(session, account).ended_at = at
+        # Placed by when it happened: a transfer that arrives late, after a newer one, splits
+        # the segment it belongs to and leaves the newer one as it is.
+        segment, at = _segment_at(session, account, to_utc_naive(event.occurred_at))
+        moved = StaySegment(
+            account_id=account.id,
+            ward_type=event.to_ward_type,
+            started_at=at,
+            ended_at=segment.ended_at,  # None for the current segment
+        )
+        segment.ended_at = at
         session.flush()  # the closed segment must leave the "one open" index first
-        session.add(StaySegment(account_id=account.id, ward_type=event.to_ward_type, started_at=at))
+        session.add(moved)
 
     def on_discharged(self, event: PatientDischarged, session: Session) -> None:
         account = _lock_account(session, event.admission_id)
@@ -347,6 +355,26 @@ def _open_segment(
     if segment is None and required:
         raise BusinessRuleError("Billing has no open stay segment for this admission")
     return segment
+
+
+def _segment_at(
+    session: Session, account: BillingAccount, at: datetime
+) -> tuple[StaySegment, datetime]:
+    """The segment of an open stay that covers `at`, and the time to split it.
+
+    The segments have no gaps, and the last one is open. A time before the admission can only
+    come from a clock that was set back, so it counts as the time of admission.
+    """
+    segments = session.scalars(
+        select(StaySegment).where(StaySegment.account_id == account.id)
+    ).all()
+    if all(s.ended_at is not None for s in segments):
+        raise BusinessRuleError("Billing has no open stay segment for this admission")
+    at = max(at, min(s.started_at for s in segments))
+    covering = (
+        s for s in segments if s.started_at <= at and (s.ended_at is None or at < s.ended_at)
+    )
+    return next(covering), at
 
 
 def _add_line(

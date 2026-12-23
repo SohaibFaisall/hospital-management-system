@@ -203,9 +203,10 @@ chain and missing invoices were checked. Both were in order.
   them would close this gap. The code was left as it was measured.
 - ⚠️ **Losing the broker's volume loses events until someone resends them.** The outbox has
   marked them as sent, and `/audit/verify` stays valid, because a missing entry breaks no hash.
-  They can all be resent from the outbox. Billing does not check the order of transfers, so a
-  lost transfer that arrives after a later one makes the invoice wrong without an error. Check for
-  such stays before resending ([how](../../README.md#if-the-brokers-volume-is-lost)).
+  They can all be resent from the outbox. A transfer that arrives late still gives the right
+  invoice while the stay is open ([ADR-0009](0009-billing-as-a-choreographed-saga.md)). An invoice
+  that was issued without it stays wrong
+  ([how to find those](../../README.md#if-the-brokers-volume-is-lost)).
 - ⚠️ **Outbox rows are never deleted.** They hold patient ids and free-text reasons, such as why
   an admission was cancelled, so this is a second place that keeps such data. The table also
   grows with every event. A retention rule is missing. It would also limit how far back events

@@ -46,7 +46,7 @@ sequenceDiagram
 | Saga step | Event | Billing's action |
 |---|---|---|
 | Start | `PatientAdmitted` | Open account, start stay segment, charge admission fee |
-| Progress | `PatientTransferred` | Close segment, start one in the new ward type |
+| Progress | `PatientTransferred` | Split the segment at the time of the move, new ward type from then |
 | Complete | `PatientDischarged` | Close segment, charge bed days, issue invoice (`InvoiceIssued`) |
 | **Compensate** | `AdmissionCancelled` | Void the account, nothing owed (`BillingAccountVoided`) |
 | Settle | payments via API | `PaymentRecorded`, then `InvoicePaid` at zero balance |
@@ -78,6 +78,18 @@ duplicate does nothing. Testing this exposed that **the audit log was not
 idempotent**: a redelivered event broke its unique constraint. It now skips events it
 has already recorded.
 
+**Added after Phase 2: transfers may arrive in any order.** Behind a broker, a transfer can
+arrive after a newer one, for example when it is resent after a failure. Billing used to apply it
+to the current ward: a stay of £3,550 could be billed at £650 without an error. It now places
+each transfer by the time it happened (`occurred_at`), so every order gives the same invoice.
+
+- Refusing late transfers was the alternative. It would stop the silent error, but the invoice
+  would still miss the transfer.
+- The admission must still come first and the discharge last. A transfer that arrives after the
+  invoice was issued is refused.
+- This relies on the clock of one service, Admissions. If that clock is set back between two
+  transfers of the same stay, their order is swapped.
+
 ### 5. Payments are protected twice against races
 
 - The account row is locked (`SELECT … FOR UPDATE`) while a payment is taken.
@@ -92,6 +104,7 @@ has already recorded.
 | Same experiment, **lock removed**, Python increment | **all 10 succeeded**: a lost update, the patient charged 10 times while the account said "paid once" |
 | Same experiment, lock removed, SQL increment | the database refused the extra payments (CHECK violation) |
 | Admission, transfer and discharge events delivered twice | charged once |
+| Three transfers delivered in each of the 6 possible orders | the same invoice every time |
 
 A live run with real Keycloak logins (doctor, admin, receptionist, billing clerk,
 auditor) issued, part-paid and settled an ICU invoice of £2,050, then voided the

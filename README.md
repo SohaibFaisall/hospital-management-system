@@ -279,10 +279,10 @@ M-async:
 docker compose exec db psql -U hms -d hms_mono -c "UPDATE outbox SET sent_at = NULL WHERE sent_at IS NOT NULL"
 ```
 
-**4. Microservices only: look for stays that Billing would get wrong.** Billing needs the events of
-a stay in order. If a transfer was lost and a *later* event of the same stay was handled, the lost
-transfer now arrives too late. While the stay is open, Billing accepts it, and the invoice will be
-wrong without any error. This lists such stays and changes nothing:
+**4. Microservices only: look for invoices that miss a transfer.** While a stay is open, a lost
+transfer may arrive late: Billing puts it in its place by the time it happened. An issued invoice
+cannot be corrected. This lists the invoices that were issued without one of the stay's transfers,
+and changes nothing:
 
 ```powershell
 @'
@@ -291,7 +291,7 @@ wrong without any error. This lists such stays and changes nothing:
 CREATE TEMP TABLE stay_events (id bigint, event_id text, admission_id text);
 \copy stay_events FROM '/tmp/stay_events.txt'
 SELECT status, admission_id, total_minor FROM billing_accounts a
-WHERE status <> 'void' AND EXISTS (
+WHERE status IN ('invoiced', 'paid') AND EXISTS (
     SELECT FROM stay_events lost JOIN stay_events later USING (admission_id)
     WHERE admission_id = a.admission_id AND later.id > lost.id
       AND lost.event_id NOT IN (SELECT event_id FROM billing_processed_events)
@@ -300,30 +300,9 @@ WHERE status <> 'void' AND EXISTS (
 ```
 
 - **No rows:** go on with step 5.
-- **`open`:** remove Billing's copy of the stay, as below, once per stay. Step 6 then sends all its
-  events in order and Billing builds the account again, at today's prices. An open stay has no
-  invoice and no payments yet. If the transfer was a dead letter, fix its cause first (for example
-  a missing tariff).
-- **`invoiced` or `paid`:** the resent transfer is refused and goes to `billing.admissions.dead`.
-  The invoice does not include that transfer, and the system cannot correct an issued invoice.
-  Note the ids, and after step 6 compare each invoice with the bed history in
+- **Any rows:** the resent transfer is refused and goes to `billing.admissions.dead`. The invoice
+  does not include it. Note the ids, and after step 6 compare each invoice with the bed history in
   `GET /admissions/{id}`.
-
-```powershell
-@'
-\set stay '<admission_id>'
-BEGIN;
-CREATE TEMP TABLE account AS SELECT id FROM billing_accounts WHERE admission_id = :'stay' AND status = 'open';
-CREATE TEMP TABLE stay_events (id bigint, event_id text, admission_id text);
-\copy stay_events FROM '/tmp/stay_events.txt'
-DELETE FROM billing_processed_events WHERE EXISTS (SELECT FROM account)
-    AND event_id IN (SELECT event_id FROM stay_events WHERE admission_id = :'stay');
-DELETE FROM billing_charge_lines WHERE account_id IN (SELECT id FROM account);
-DELETE FROM billing_stay_segments WHERE account_id IN (SELECT id FROM account);
-DELETE FROM billing_accounts WHERE id IN (SELECT id FROM account);
-COMMIT;
-'@ | docker compose exec -T db psql -U hms -d hms_billing -v ON_ERROR_STOP=1
-```
 
 **5. Start the broker and empty its two work queues.** Events that arrived after the loss would
 otherwise come before the older ones. Step 3 made sure that they are sent again. An error "not

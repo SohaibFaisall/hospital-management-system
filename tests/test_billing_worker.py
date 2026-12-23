@@ -5,7 +5,9 @@
 
 import signal
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import permutations
 
 import pytest
 from sqlalchemy import func, select, text
@@ -195,6 +197,41 @@ def test_a_duplicate_discharge_after_a_normal_stay_changes_nothing(consumer):
     assert consumer.process(event_codec.encode(DISCHARGED)) is True
 
     assert state(consumer.database) == before
+
+
+def moved(day: int, ward_type: str) -> PatientTransferred:
+    return replace(
+        TRANSFERRED,
+        event_id=f"move-{day}",
+        occurred_at=datetime(2026, 3, day, 10, tzinfo=UTC),
+        to_ward_type=ward_type,
+    )
+
+
+@pytest.mark.parametrize("order", list(permutations((5, 6, 7))), ids=str)
+def test_transfers_are_billed_by_when_they_happened_not_by_when_they_arrived(consumer, order):
+    seed(consumer.database)
+    moves = {5: moved(5, "icu"), 6: moved(6, "surgical"), 7: moved(7, "maternity")}
+    discharged = replace(DISCHARGED, occurred_at=datetime(2026, 3, 8, 10, tzinfo=UTC))
+
+    for event in (ADMITTED, *(moves[day] for day in order), discharged):
+        assert consumer.process(event_codec.encode(event)) is True
+
+    # One night in each ward: general, intensive care, surgical, maternity.
+    total = 25_000 + 40_000 + 180_000 + 60_000 + 50_000
+    accounts, _, _ = state(consumer.database)
+    assert accounts == [("adm-1", AccountStatus.INVOICED, total)]
+
+
+def test_a_transfer_stamped_before_its_admission_counts_from_the_admission(consumer):
+    """Only a clock that was set back can cause this. It must not block the transfer."""
+    seed(consumer.database)
+
+    for event in (ADMITTED, moved(3, "icu"), DISCHARGED):
+        assert consumer.process(event_codec.encode(event)) is True
+
+    accounts, _, _ = state(consumer.database)
+    assert accounts == [("adm-1", AccountStatus.INVOICED, 25_000 + 2 * 180_000)]
 
 
 def test_an_event_already_in_the_inbox_is_a_duplicate_even_without_an_account(consumer):
