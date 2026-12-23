@@ -1,6 +1,7 @@
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from tests.conftest import add_practitioner, drain_outbox_into_audit, register_patient
 
@@ -268,3 +269,19 @@ def test_an_admission_is_an_emergency_only_when_marked(client):
 
     assert [first["emergency"], second["emergency"]] == [True, False]
     assert client.get(f"/admissions/{first['id']}").json()["emergency"] is True
+
+
+def test_a_process_that_does_not_know_the_emergency_column_can_still_admit(client):
+    """During an update, old code writes to a database that is already migrated."""
+    bed_id = create_ward(client)["beds"][0]["id"]
+    with client.app.state.db.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO admissions"
+                " (id, patient_id, current_bed_id, status, reason, admitted_at)"
+                " VALUES ('old', 'p1', :bed, 'admitted', 'Synthetic', CURRENT_TIMESTAMP)"
+            ),
+            {"bed": bed_id},
+        )
+
+    assert client.get("/admissions/old").json()["emergency"] is False
