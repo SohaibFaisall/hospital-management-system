@@ -185,8 +185,9 @@ def test_patients_down_gives_503(hospital, make_ward):
         assert {bed["status"] for bed in beds} == {"available"}
 
     # Admissions and Scheduling, which saw Patients fail, must be able to reach it again.
-    stay = post_once_recovered(hospital.doctor, "/admissions", admit)
+    # The booking comes first: a patient in hospital cannot be booked.
     appointment = post_once_recovered(hospital.receptionist, "/appointments", book)
+    stay = post_once_recovered(hospital.doctor, "/admissions", admit)
     reason = {"reason": "End-to-end clean-up"}
     ok(hospital.receptionist.post(f"/appointments/{appointment['id']}/cancel", json=reason))
     ok(hospital.doctor.post(f"/admissions/{stay['id']}/cancel", json=reason))

@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     # spend on such calls in all. Unused by the monolith.
     patients_url: str = "http://patients:8000"
     scheduling_url: str = "http://scheduling:8000"
+    admissions_url: str = "http://admissions:8000"
     internal_timeout_seconds: float = 2.0
 
     # Billing. Synthetic prices; bed days are counted at midnight in the hospital's timezone.

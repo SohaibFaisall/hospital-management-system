@@ -77,6 +77,7 @@ def create_service_app(
         directory = HttpDirectory(
             settings.patients_url,
             settings.scheduling_url,
+            settings.admissions_url,
             settings.internal_timeout_seconds,
             request_token.get,
             max_connections=settings.threadpool_size,  # one per thread that may be calling

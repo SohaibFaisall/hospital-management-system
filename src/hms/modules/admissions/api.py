@@ -2,6 +2,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
+from hms.modules.admissions import public
 from hms.modules.admissions.models import AdmissionStatus, BedStatus
 from hms.modules.admissions.schemas import (
     AdmissionCreate,
@@ -17,7 +18,7 @@ from hms.modules.admissions.schemas import (
     WardWithCensus,
 )
 from hms.modules.admissions.service import AdmissionsService
-from hms.shared.auth import CLINICAL_STAFF, Role, allow
+from hms.shared.auth import CLINICAL_STAFF, Role, allow, get_principal
 from hms.shared.context import ActorDep, BusDep, SessionDep
 from hms.shared.directory import DirectoryDep
 from hms.shared.routing import TransactionalRoute
@@ -137,3 +138,17 @@ def discharge_patient(admission_id: str, data: DischargeRequest, service: Servic
 )
 def cancel_admission(admission_id: str, data: CancelAdmissionRequest, service: ServiceDep) -> Any:
     return service.cancel(admission_id, data)
+
+
+# For the other services (the gateway does not expose it). Any signed-in user may ask.
+internal_router = APIRouter(
+    prefix="/internal/admitted-patients",
+    route_class=TransactionalRoute,
+    include_in_schema=False,
+    dependencies=[Depends(get_principal)],
+)
+
+
+@internal_router.get("/{patient_id}/exists")
+def patient_is_admitted(patient_id: str, session: SessionDep) -> dict[str, bool]:
+    return {"exists": public.patient_is_admitted(session, patient_id)}

@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from uuid import uuid4
@@ -34,6 +35,7 @@ from tests.conftest import (
     register_patient,
     tomorrow_at,
 )
+from tests.test_admissions import admit
 from tests.test_services import in_memory, rows, service_app
 
 NOWHERE = "http://127.0.0.1:9"  # nothing listens on the discard port
@@ -88,9 +90,9 @@ def hanging_service() -> Iterator[str]:
 
 
 @contextmanager
-def served(app: Any) -> Iterator[str]:
+def served(app: Any, port: int = 0) -> Iterator[str]:
     """The app behind a real uvicorn server, one asyncio task per request as in production."""
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:
@@ -133,6 +135,7 @@ def mock_directory(handler: Callable[[httpx.Request], httpx.Response]) -> HttpDi
     return HttpDirectory(
         "http://patients:8000",
         "http://scheduling:8000",
+        "http://admissions:8000",
         2.0,
         lambda: "the-token",
         transport=httpx.MockTransport(handler),
@@ -153,9 +156,11 @@ def test_http_directory_answers_from_the_callee():
 
     assert directory.patient_exists(None, "p1") is True
     assert directory.practitioner_exists(None, "d1") is False
+    assert directory.patient_is_admitted(None, "p1") is False
     assert [str(request.url) for request in requests] == [
         "http://patients:8000/internal/patients/p1/exists",
         "http://scheduling:8000/internal/practitioners/d1/exists",
+        "http://admissions:8000/internal/admitted-patients/p1/exists",
     ]
     assert {request.headers["Authorization"] for request in requests} == {"Bearer the-token"}
 
@@ -225,7 +230,7 @@ def test_anything_but_a_clear_answer_is_unavailable_and_not_retried(response):
 def test_the_token_is_never_logged(caplog):
     caplog.set_level(logging.DEBUG)
     with stub_service(lambda path, headers: (401, b"")) as url:
-        directory = HttpDirectory(url, url, 2.0, lambda: "secret-token")
+        directory = HttpDirectory(url, url, url, 2.0, lambda: "secret-token")
         with pytest.raises(ServiceUnavailableError):
             directory.patient_exists(None, "p1")
         directory.close()
@@ -335,7 +340,7 @@ def test_the_same_directory_succeeds_once_the_callee_answers_again(trouble):
 
     with stub_service(answer) as url:
         # One thread and two connections: anything a failed call keeps hold of shows.
-        directory = HttpDirectory(url, NOWHERE, 1.0, lambda: "token", max_connections=1)
+        directory = HttpDirectory(url, NOWHERE, NOWHERE, 1.0, lambda: "token", max_connections=1)
         try:
             for _ in range(3):
                 with pytest.raises(ServiceUnavailableError):
@@ -402,6 +407,32 @@ def test_booking_while_patients_hangs_gives_503_and_saves_nothing():
         app.state.db.engine.dispose()
 
 
+@pytest.mark.parametrize("callee", ["down", "hanging"])
+def test_booking_without_an_answer_from_admissions_gives_503_and_saves_nothing(callee):
+    admissions = nullcontext(NOWHERE) if callee == "down" else hanging_service()
+    with (
+        stub_service(lambda path, headers: (200, b'{"exists": true}')) as patients_url,
+        admissions as admissions_url,
+    ):
+        settings = in_memory(patients_url=patients_url, admissions_url=admissions_url)
+        app = service_app("scheduling", settings)
+        with TestClient(app, headers=DEFAULT_HEADERS) as client:
+            practitioner = add_practitioner(client)
+            saved = rows(app, OutboxMessage)
+
+            started = time.monotonic()
+            response = client.post("/appointments", json=booking("p1", practitioner["id"]))
+            elapsed = time.monotonic() - started
+
+            assert response.status_code == 503, response.text
+            assert response.headers["Retry-After"] == "1"
+            assert response.json()["detail"] == "The admissions service is unavailable. Try again."
+            assert elapsed < LIMIT_SECONDS
+            assert rows(app, Appointment) == 0
+            assert rows(app, OutboxMessage) == saved
+        app.state.db.engine.dispose()
+
+
 # --- The caller's token -------------------------------------------------------
 
 
@@ -446,12 +477,17 @@ def test_the_callee_receives_each_callers_own_token():
 def test_admitting_and_booking_across_real_services():
     patients_app = service_app("patients")
     scheduling_settings = in_memory()
+    with socket.socket() as free:  # Scheduling and Admissions each need the other's address
+        free.bind(("127.0.0.1", 0))
+        admissions_port = free.getsockname()[1]
     with served(patients_app) as patients_url:
         scheduling_settings.patients_url = patients_url
+        scheduling_settings.admissions_url = f"http://127.0.0.1:{admissions_port}"
         scheduling_app = service_app("scheduling", scheduling_settings)
         with (
             served(scheduling_app) as scheduling_url,
             admissions_service(patients_url, scheduling_url) as admissions,
+            served(admissions.app, admissions_port),
             httpx.Client(headers=DEFAULT_HEADERS, trust_env=False) as client,
         ):
             patients = TestClient(patients_app, headers=DEFAULT_HEADERS)
@@ -471,7 +507,9 @@ def test_admitting_and_booking_across_real_services():
             )
             assert admitted.status_code == 201, admitted.text
 
-            booked = client.post(
+            # A receptionist may not read admissions, but may book.
+            book = partial(
+                client.post,
                 f"{scheduling_url}/appointments",
                 json={
                     "patient_id": patient["id"],
@@ -479,7 +517,17 @@ def test_admitting_and_booking_across_real_services():
                     "start_at": tomorrow_at(10).isoformat(),
                     "reason": "check-up",
                 },
+                headers=auth_headers("desk", "receptionist"),
             )
+            refused = book()
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["detail"] == "Patient is currently admitted"
+
+            discharged = admissions.post(
+                f"/admissions/{admitted.json()['id']}/discharge", json={"disposition": "home"}
+            )
+            assert discharged.status_code == 200, discharged.text
+            booked = book()
             assert booked.status_code == 201, booked.text
 
 
@@ -493,11 +541,19 @@ def test_the_http_client_is_closed_on_shutdown():
 # --- The internal routes ------------------------------------------------------
 
 
+def admitted_patient(client: TestClient) -> dict[str, str]:
+    client.app.state.directory = RecordingDirectory()
+    stay = admit(client, "p1", free_bed(client))
+    assert stay.status_code == 201, stay.text
+    return {"id": "p1"}
+
+
 @pytest.mark.parametrize(
     ("service", "path", "create"),
     [
         ("patients", "/internal/patients/{}/exists", register_patient),
         ("scheduling", "/internal/practitioners/{}/exists", add_practitioner),
+        ("admissions", "/internal/admitted-patients/{}/exists", admitted_patient),
     ],
 )
 def test_internal_existence_route(service, path, create):
@@ -521,7 +577,12 @@ def test_internal_existence_route(service, path, create):
 
 
 @pytest.mark.parametrize(
-    "path", ["/internal/patients/x/exists", "/internal/practitioners/x/exists"]
+    "path",
+    [
+        "/internal/patients/x/exists",
+        "/internal/practitioners/x/exists",
+        "/internal/admitted-patients/x/exists",
+    ],
 )
 def test_the_monolith_has_no_internal_routes(client, path):
     assert client.get(path).status_code == 404
@@ -545,6 +606,10 @@ class RecordingDirectory:
         self.asked.append(("practitioner", session.in_transaction()))
         return True
 
+    def patient_is_admitted(self, session, patient_id):
+        self.asked.append(("admitted", session.in_transaction()))
+        return False
+
 
 def test_scheduling_holds_no_open_transaction_while_it_asks():
     app = service_app("scheduling")
@@ -555,7 +620,7 @@ def test_scheduling_holds_no_open_transaction_while_it_asks():
         response = client.post("/appointments", json=booking("p1", practitioner["id"]))
 
         assert response.status_code == 201, response.text
-        assert spy.asked == [("patient", False)]
+        assert spy.asked == [("patient", False), ("admitted", False)]
     app.state.db.engine.dispose()
 
 

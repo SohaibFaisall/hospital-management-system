@@ -1,4 +1,5 @@
-"""The Directory between services: asks the Patients and Scheduling services over HTTP.
+"""The Directory between services: asks the Patients, Scheduling and
+Admissions services over HTTP.
 
 Each call carries the caller's own access token. A callee that is down, slow or answers
 anything but a clear yes or no makes the request a 503: nothing is retried.
@@ -35,6 +36,7 @@ class HttpDirectory:
         self,
         patients_url: str,
         scheduling_url: str,
+        admissions_url: str,
         timeout_seconds: float,
         token: Callable[[], str],
         *,
@@ -43,18 +45,19 @@ class HttpDirectory:
     ) -> None:
         self._patients_url = patients_url.rstrip("/")
         self._scheduling_url = scheduling_url.rstrip("/")
+        self._admissions_url = admissions_url.rstrip("/")
         self._timeout_seconds = timeout_seconds
         self._token = token
         # Separate threads and room in the pool for each callee, so calls stuck on one
-        # that is down can't hold up calls to the other.
+        # that is down can't hold up calls to the others.
         self._threads = {
             service: ThreadPoolExecutor(max_connections, thread_name_prefix=f"ask-{service}")
-            for service in ("patients", "scheduling")
+            for service in ("patients", "scheduling", "admissions")
         }
         self._client = httpx.Client(
             limits=httpx.Limits(
-                max_connections=2 * max_connections,
-                max_keepalive_connections=2 * max_connections,
+                max_connections=3 * max_connections,
+                max_keepalive_connections=3 * max_connections,
                 keepalive_expiry=KEEPALIVE_SECONDS,
             ),
             trust_env=False,  # never send the caller's token through a proxy
@@ -77,6 +80,9 @@ class HttpDirectory:
 
     def practitioner_exists(self, session: Session, practitioner_id: str) -> bool:
         return self._exists("scheduling", self._scheduling_url, "practitioners", practitioner_id)
+
+    def patient_is_admitted(self, session: Session, patient_id: str) -> bool:
+        return self._exists("admissions", self._admissions_url, "admitted-patients", patient_id)
 
     def _exists(self, service: str, base_url: str, collection: str, record_id: str) -> bool:
         # An ID that would change the path is no record's ID: they are UUIDs.
