@@ -1,0 +1,189 @@
+# ADR-0013: Write the audit log in the background
+
+- **Status:** Accepted for M-async and the microservices. The monolith's default stays
+  synchronous (`HMS_AUDIT_MODE=sync`).
+- **Date:** 2026-12-23
+- **Tables:** [all measurements](../../loadtests/results/20261223-063500-comparison.md), built by
+  `loadtests/compare_results.py`
+
+## Context
+
+In Phase 1, a change and its audit entry commit together. The entries form one hash chain, so
+requests wait for each other at its lock ([ADR-0011](0011-commit-before-serialising-and-bounded-audit-waits.md)).
+
+Separate services cannot share that transaction. The microservices therefore change two things
+at once: the deployment and the audit. A third version, **M-async**, separates the effects. It
+is the monolith with background audit.
+
+## Decision
+
+1. The request saves its change and an event in an **outbox** table, in one transaction.
+2. A relay sends the outbox rows to RabbitMQ and marks a row as sent only after the broker has
+   confirmed it.
+3. One worker extends the hash chain. It acknowledges a message after its own commit.
+4. A message that keeps failing goes to a dead-letter queue. An unreachable database is not the
+   message's fault: the message is delivered again.
+
+### What stays and what changes
+
+| | M-sync | M-async and MS |
+|---|---|---|
+| A saved change without an audit entry | impossible | only until the worker has caught up |
+| Entry exists when the response returns | yes | no |
+| Tampering is detected | yes | yes, once the entry is in the chain |
+| Order in the chain | order of the writes | order of arrival; `occurred_at` keeps the time of the action |
+
+In MS, billing also becomes asynchronous: the invoice follows the discharge. In M-async, billing
+stays in the request, so only the audit changes.
+
+## Evidence
+
+Speed: three runs per version, median (minimum to maximum). "Overlap" means that the ranges
+touch, so these runs cannot tell the versions apart. Delays: one run per version, 180 s per
+step.
+
+### Requests per second
+
+| Staff | M-sync | M-async | MS | M-sync to M-async | M-async to MS |
+|---:|---:|---:|---:|---|---|
+| 10 | 8.5 (8.1 to 8.6) | 8.6 (8.5 to 8.7) | 8.3 (8.1 to 8.7) | overlap | overlap |
+| 25 | 21.2 (20.6 to 21.8) | 21.9 (21.4 to 22.0) | 21.5 (21.3 to 21.6) | overlap | overlap |
+| 50 | 43.3 (42.4 to 44.1) | 42.8 (42.2 to 42.9) | 42.0 (41.9 to 43.5) | overlap | overlap |
+| 100 | 84.2 (83.1 to 84.4) | 83.5 (83.2 to 84.3) | 66.8 (64.5 to 68.7) | overlap | lower, -20% |
+| 200 | 115.3 (111.2 to 122.9) | 107.8 (102.0 to 111.2) | 68.8 (67.8 to 69.5) | lower, -6% | lower, -36% |
+
+### p50, ms
+
+| Staff | M-sync | M-async | MS | M-sync to M-async | M-async to MS |
+|---:|---:|---:|---:|---|---|
+| 10 | 20 (18 to 20) | 16 (15 to 17) | 14 (13 to 14) | lower | lower |
+| 25 | 16 (16 to 17) | 12 (12 to 13) | 12 (12 to 12) | lower | overlap |
+| 50 | 14 (13 to 14) | 12 (11 to 12) | 13 (13 to 15) | lower | higher |
+| 100 | 17 (14 to 18) | 16 (15 to 17) | 290 (240 to 320) | overlap | higher |
+| 200 | 510 (430 to 580) | 530 (490 to 640) | 2200 (2100 to 2200) | overlap | higher |
+
+### p95, ms
+
+| Staff | M-sync | M-async | MS | M-sync to M-async | M-async to MS |
+|---:|---:|---:|---:|---|---|
+| 10 | 42 (40 to 42) | 35 (33 to 38) | 34 (31 to 35) | lower | overlap |
+| 25 | 45 (40 to 45) | 32 (31 to 35) | 30 (30 to 33) | lower | overlap |
+| 50 | 40 (40 to 41) | 37 (33 to 47) | 64 (37 to 76) | overlap | overlap |
+| 100 | 96 (58 to 130) | 73 (58 to 88) | 860 (810 to 880) | overlap | higher |
+| 200 | 1400 (1100 to 1400) | 1500 (1500 to 1800) | 2900 (2700 to 2900) | higher | higher |
+
+### Application-tier CPU, % of one core
+
+| Staff | M-sync | M-async | MS |
+|---:|---:|---:|---:|
+| 50 | 47 (47 to 50) | 71 (68 to 72) | 88 (83 to 92) |
+| 100 | 97 (84 to 100) | 146 (138 to 147) | 176 (173 to 178) |
+| 200 | 185 (184 to 189) | 224 (219 to 234) | 184 (182 to 188) |
+
+### Application-tier memory, MB
+
+| Staff | M-sync | M-async | MS |
+|---:|---:|---:|---:|
+| 50 | 361 (357 to 384) | 612 (549 to 619) | 687 (645 to 731) |
+| 200 | 410 (406 to 435) | 671 (614 to 681) | 728 (677 to 757) |
+
+### Audit delay, seconds from the action to its entry
+
+| Staff | Version | Entries | p50 | p95 | max |
+|---:|---|---:|---:|---:|---:|
+| 50 | M-sync | 5,672 | 0.003 | 0.014 | 0.305 |
+| 50 | M-async | 5,690 | 0.044 | 0.085 | 0.308 |
+| 50 | MS | 5,598 | 0.040 | 0.095 | 0.304 |
+| 100 | M-sync | 10,586 | 0.007 | 0.122 | 1.679 |
+| 100 | M-async | 10,457 | 21.1 | 24.8 | 25.5 |
+| 100 | MS | 8,271 | 0.185 | 0.454 | 0.840 |
+| 200 | M-sync | 12,035 | 0.564 | 0.923 | 1.791 |
+| 200 | M-async | 12,810 | 147.3 | 156.2 | 156.8 |
+| 200 | MS | 7,825 | 0.210 | 0.472 | 0.961 |
+
+### Invoice delay, seconds from the discharge response to the invoice
+
+89 discharges per version and step, checked every 0.1 s.
+
+| Staff | M-sync p50 / p95 | M-async p50 / p95 | MS p50 / p95 |
+|---:|---:|---:|---:|
+| 10 | 0.023 / 0.038 | 0.026 / 0.042 | 0.143 / 0.167 |
+| 50 | 0.031 / 0.049 | 0.036 / 0.071 | 0.168 / 0.394 |
+| 100 | 0.042 / 0.078 | 0.049 / 0.204 | 0.264 / 0.777 |
+| 200 | incomplete | incomplete | incomplete |
+
+In M-sync and M-async the invoice exists when the response returns, so their values are the
+cost of asking for it. At 200 staff the probe could not keep its schedule: it completed 52 (M-sync), 47
+(M-async) and 68 (MS) of 89 discharges. Its values there are in the full tables, but should not
+be compared.
+
+## What the results show
+
+**M-sync to M-async: the effect of background audit.**
+
+- Up to 50 staff the median was 2 to 4 ms lower. p95 was lower at 10 and 25 staff.
+- It did **not** raise the ceiling. At 200 staff, throughput was 6% lower and p95 slightly
+  higher. The throughput ranges almost touch, so treat this as a small difference at most. In
+  the speed runs, M-async also starts that step with audit work left over from 100 staff.
+- It cost more: about 50% more application CPU at 50 and 100 staff, and 60 to 70% more memory.
+- **From 100 staff the background audit fell behind.** The median delay was 21 s at 100 staff
+  and 147 s at 200. After the load stopped, the backlog took 22 s and 157 s to clear. At 200
+  staff events came in faster than they were recorded, so a longer load would probably give a
+  longer delay.
+
+*Our explanation, not a measurement:* the work moved instead of disappearing. Every event is now
+written to the outbox, sent, and written again to the log. At 200 staff PostgreSQL averaged
+93% of its one CPU in M-async and 57% in M-sync, so the database is the likely new limit.
+
+*Why the audit fell behind is only partly known.* In the delay run at 100 staff, the audit
+worker averaged 28% of one core against a limit of 30%. At 200 staff it used only 11%, so it was
+mostly waiting. The database was at 98%, and the relay shares a busy web process. We did not
+measure which of the two slowed it down.
+
+**M-async to MS: the effect of splitting.**
+
+- Up to 50 staff, throughput and p95 cannot be told apart. MS used 24% more CPU at 50 staff.
+- From 100 staff MS was slower and served less (20% less at 100 staff, 36% less at 200).
+  [ADR-0012](0012-microservices-decomposition.md) discusses why.
+- The invoice came 0.1 to 0.2 s later at the median.
+- MS kept its audit delay below 1 s. This is **not** proof of a better audit design: at 100 and
+  200 staff MS served fewer requests, so its worker received fewer events (8,271 against 10,457
+  at 100 staff).
+
+**When the audit worker stops** (one run each, 50 staff, 60 s): no request failed in either
+version, and no event was lost. The backlog was clear 29.0 s after the worker's return in
+M-async and 29.3 s in MS.
+
+After every measured run, the check found no lost event, a valid hash chain, and no missing or
+repeated invoice.
+
+## Consequences
+
+- ✅ Requests no longer wait for the chain's lock, and the audit worker can stop without
+  stopping the hospital.
+- ⚠️ **The audit log can be minutes behind** under load. An auditor has to know that, and the
+  backlog needs an alarm.
+- ⚠️ **Delivery is at least once.** The worker ignores an event that it has already recorded.
+- ⚠️ **The order is approximate.** A relay sends rows in the order in which it sees them
+  committed. If the leading relay loses its lock connection, a second relay can start while the
+  first finishes its batch, so events can arrive in a different order for a moment.
+- ⚠️ **One billing error cannot be repaired by replaying.** If a transfer ends in the
+  dead-letter queue and the discharge then succeeds, the stay is billed at the old ward type.
+  Accepted: every ward type has a default price and no API call can delete one, so this needs
+  manual damage to the database.
+- ⚠️ **The log's protection has limits.** The table's owner can disable the trigger that blocks
+  edits, and the trigger does not cover `TRUNCATE`. The hash chain reveals changed entries, but
+  an emptied table has no chain left to check.
+
+## Threats to validity
+
+The list in [ADR-0012](0012-microservices-decomposition.md#threats-to-validity) applies. In
+addition:
+
+- The audit delay is slightly understated: it ends just before the entry commits.
+- The delay runs carry a probe, which adds about 2 to 2.5 requests per second. It polls while an
+  invoice is pending, so MS gets more of them. Speed figures therefore come only from the speed
+  runs.
+- M-async needed four attempts at its delay run. Three were over the limit for load from other
+  programs. They are kept, and none of their numbers are used here.
+- The faults were clean stops, not crashes, one run each.

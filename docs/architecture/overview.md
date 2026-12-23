@@ -10,9 +10,10 @@ components (modules) inside the application.
 > of the same hospital information system in latency, throughput, fault
 > isolation, resource cost and the effort needed to change it?
 
-Phase 1 builds the modular monolith. Phase 2 extracts the same modules into
-services, using the boundaries and events defined here. Phase 3 measures both
-versions under the same workloads (see [Evaluation plan](#evaluation-plan)).
+Phase 1 built the modular monolith, which this document describes. Phase 2 runs the same
+modules as services, using the boundaries and events defined here
+([ADR-0012](../adr/0012-microservices-decomposition.md)), and measures both under the same
+traffic (see [Evaluation](#evaluation)).
 
 ## Level 1: System context
 
@@ -155,12 +156,17 @@ audit entry cannot happen ([ADR-0003](../adr/0003-in-process-event-bus.md)).
 | Schema | Alembic migrations, `alembic check` in tests | — |
 | Concurrency | Row locks (practitioner; beds in ID order), partial unique indexes, advisory lock on audit chain | Exclusion constraint for patient overlaps |
 
-## Evaluation plan
+## Evaluation
 
-| Experiment | Metric | Tooling |
+Three versions were compared on 23 December 2026: the monolith, the monolith with background
+audit (the control), and the microservices. [All tables](../../loadtests/results/20261223-063500-comparison.md)
+and [how to repeat it](../../loadtests/README.md#repeating-the-comparison).
+
+| Experiment | Metric | Status |
 |---|---|---|
-| Mixed hospital day, stepped load | p50/p95 latency, throughput, errors | Locust ([baseline done](../../loadtests/README.md)) |
-| Mass-casualty admissions | error rate under burst load | Locust |
-| Service failure (billing down) | can patients still be admitted? | chaos script |
-| Resource cost at equal load | CPU, RAM | Prometheus |
-| Change effort | files/LOC touched to add one feature | git diff stats |
+| Mixed hospital day, stepped load | p50/p95 latency, throughput, errors | Done: [ADR-0012](../adr/0012-microservices-decomposition.md#evidence), [ADR-0013](../adr/0013-asynchronous-audit.md#evidence) |
+| Resource cost at equal load | CPU, memory (`docker stats`) | Done: the same ADRs |
+| Audit and invoice delay | seconds from the action to the entry or invoice | Done: [ADR-0013](../adr/0013-asynchronous-audit.md#evidence) |
+| Service failure | failed requests, lost events, time to catch up | Done for Patients and the two workers, clean stops only: [ADR-0012](../adr/0012-microservices-decomposition.md#stopping-one-service) |
+| Mass-casualty admissions | error rate under burst load | Not done |
+| Change effort | files/LOC touched to add one feature | Not done |

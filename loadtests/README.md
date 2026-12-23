@@ -1,7 +1,13 @@
 # Load tests
 
-A Locust model of a hospital working day, run at stepped load. The same model will
-measure Phase 2 (microservices), so the two architectures are compared like for like.
+A Locust model of a hospital working day, run at stepped load. The same model measures all
+three versions, so the architectures are compared like for like:
+
+| Name | Deployment | Audit entry |
+|---|---|---|
+| M-sync | monolith | written inside the request |
+| M-async | the same monolith | written in the background (the control) |
+| MS | five services and two workers | written in the background |
 
 ## What one simulated staff member does
 
@@ -20,7 +26,9 @@ measure Phase 2 (microservices), so the two architectures are compared like for 
 Each staff member waits 0.5–2 s between tasks. Every request carries a real
 Keycloak token for its role.
 
-## Running it
+## Running it without Docker
+
+This is how the two Phase 1 runs were made. For the comparison, see "Docker stack" below.
 
 PostgreSQL and Keycloak must be up, with Synthea patients imported. Start the API on
 a port nothing else uses (a `--reload` dev server on the same port would take part
@@ -43,9 +51,64 @@ signing keys and opens connections), then runs each step for 60 s. Results go to
 | [`20261220-180922-before-fix`](results/20261220-180922-before-fix/summary.md) | Deadlock at 200 staff: 9.8 req/s, 31 s timeouts |
 | [`20261220-181532-after-fix`](results/20261220-181532-after-fix/summary.md) | 97 req/s at 200 staff, no failures; the audit chain is the ceiling |
 
-The analysis is in [ADR-0011](../docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md).
+| [`20261221-152428-m-sync`](results/20261221-152428-m-sync/summary.md) | A first run in Docker, before Phase 2 was finished; not part of the comparison |
+| [`20261223-063500-comparison`](results/20261223-063500-comparison.md) | **The comparison of all three versions**: every table, and the list of its 16 folders |
+
+The first two are analysed in [ADR-0011](../docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md),
+the comparison in [ADR-0012](../docs/adr/0012-microservices-decomposition.md) and
+[ADR-0013](../docs/adr/0013-asynchronous-audit.md).
+
+Folders from 23 December that end in `-discarded` or `-replaced` are kept but not used. One run
+lost mains power, three were made before the load of other programs was recorded, and six were
+over the limit for that load. The [plan](results/20261223-004500-plan.md) has the rules. It was
+changed twice during the day, and each change says which results had been seen.
+
+## Repeating the comparison
+
+1. Build the images once: `docker compose --profile <version> build`. Then change nothing until
+   the last run.
+2. Close other programs, plug the laptop in and keep it awake.
+3. Before **every** run, stop the application containers and restart `db` and `keycloak`. For
+   `m-async` and `ms`, restart `rabbitmq` too; for `m-sync`, stop it. Wait until they are
+   healthy, then run `prepare_stack.py --version <version>`.
+4. Measure:
+
+   | Runs | Command (add `--host http://127.0.0.1:8100 --version <version>`) |
+   |---|---|
+   | Speed, three per version, in rotated order | `run_baseline.py --docker-stats --steps 10,25,50,100,200` |
+   | Delay, one per version | `run_baseline.py --docker-stats --lag-probe --steps 10,50,100,200 --step-seconds 180` |
+   | Fault, one per service (no `--host`) | `fault_test.py --service <service>` |
+
+5. After each speed or delay run, `run_record.py --version <version> --out <folder>` checks that
+   nothing was lost.
+6. Name the folders `<timestamp>-speed<n>-<version>` and `<timestamp>-lag-<version>`, then build
+   the tables: `python loadtests/compare_results.py <yyyymmdd> > comparison.md`.
+
+The script that ran this sequence on 23 December is not in the repository. It also sent 80 signed
+reads before each run, and wrote an `environment.json` with the load of other programs
+(`OutsideLoad` in `run_record.py`), mains power and each container's CPU. `compare_results.py`
+needs that file.
+
+Take speed figures only from runs **without** `--lag-probe`. The probe added 2.0 to 2.5 requests
+per second in the steps it completed, and more in MS than in the monolith.
 
 ## Docker stack
+
+The importer reads Synthea's FHIR files from `SYNTHEA_DIR`. The default in `compose.yaml` is a
+folder on the author's laptop, so set your own first, for example
+`$env:SYNTHEA_DIR = "C:/synthea/output/fhir"`.
+
+**Once, on a broker from an older checkout:** RabbitMQ refuses to declare a queue again with
+other arguments (`PRECONDITION_FAILED`, 406). Delete the old queue, and the next start creates it
+again. This also deletes the messages in it, so check first that it is empty:
+
+```powershell
+docker compose exec rabbitmq rabbitmqctl list_queues name messages
+docker compose exec rabbitmq rabbitmqctl delete_queue billing.admissions
+```
+
+The same applies to `audit.all`, and to the exchange `hms.events`
+(`src/hms/shared/topology.py` has the details).
 
 `python loadtests/prepare_stack.py --version m-sync` recreates that version's databases, migrates and
 imports Synthea (1,000 patients, 821 practitioners). Build the images first (`docker compose --profile <version> up -d

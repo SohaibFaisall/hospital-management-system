@@ -9,7 +9,40 @@ microservices, to measure the trade-offs between the two on a realistic domain.
 
 ⚠️ **Synthetic data only.** This system never stores real patient data ([ADR-0004](docs/adr/0004-synthetic-data-only.md)).
 
-## What's built (Phase 1: modular monolith)
+## Results in short
+
+Three versions were measured on one laptop, with the same code, traffic and hardware budget
+(3 CPUs and 2 GB for the application). M-sync is the monolith. M-async is the monolith with its
+audit log written in the background. MS is the microservices version.
+
+| | M-sync | M-async | MS |
+|---|---:|---:|---:|
+| Requests per second, 50 staff | 43.3 | 42.8 | 42.0 |
+| Requests per second, 200 staff | 115.3 | 107.8 | 68.8 |
+| p95 at 50 staff | 40 ms | 37 ms | 64 ms |
+| p95 at 200 staff | 1.4 s | 1.5 s | 2.9 s |
+| Application CPU at 50 staff, % of one core | 47 | 71 | 88 |
+| Application memory at 50 staff | 361 MB | 612 MB | 687 MB |
+
+Medians of three runs. At 50 staff, the ranges of throughput and p95 overlap, so the versions
+cannot be told apart there.
+
+- **Splitting the system** cost CPU and memory at 10 to 100 staff, and throughput from 100 staff
+  on.
+- **Background audit** did not raise the ceiling. At 200 staff, the monolith's audit log fell more
+  than two minutes behind.
+- **Fault isolation is real, but partial.** Stopping the billing or audit worker caused no failed
+  request and lost no event. Stopping Patients made admissions and appointments fail too.
+
+These numbers describe this system on this laptop, not microservices in general. Read the details
+and the limits in [ADR-0012](docs/adr/0012-microservices-decomposition.md) and
+[ADR-0013](docs/adr/0013-asynchronous-audit.md), or see
+[all tables](loadtests/results/20261223-063500-comparison.md).
+
+## What's built
+
+These are the modules of the monolith. The microservices run the same module code, one service
+per module.
 
 | Module | Features |
 |---|---|
@@ -30,6 +63,10 @@ Design properties, each backed by tests:
 - **Billing can't double-charge.** Redelivered events are processed once, and concurrent payments can't overpay: a test showed that without the lock, 10 cashiers would all have succeeded ([ADR-0009](docs/adr/0009-billing-as-a-choreographed-saga.md)).
 - **Load-tested, and a deadlock found and fixed.** At 200 simulated staff the first version stalled at 9.8 req/s; the fix serves 97 req/s with no failures ([ADR-0011](docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md)).
 - **Append-only audit at the database level.** A PostgreSQL trigger rejects edits, and the hash chain catches anyone who disables it.
+
+These describe the monolith. In the microservices version, the audit entry and the invoice follow
+shortly after the change instead of sharing its transaction
+([ADR-0013](docs/adr/0013-asynchronous-audit.md)).
 
 ## Quick start
 
@@ -58,6 +95,9 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs.
 
 Generate patients with [Synthea](https://github.com/synthetichealth/synthea) (needs Java 17+), then import them.
 Only records carrying Synthea's identifier are accepted ([ADR-0010](docs/adr/0010-synthea-import-through-the-service-layer.md)).
+
+The Docker stacks read these files from the folder in `SYNTHEA_DIR`. Its default is a path on the
+author's laptop, so set your own: `$env:SYNTHEA_DIR = "C:/synthea/output/fhir"`.
 
 ```powershell
 java -jar synthea-with-dependencies.jar -p 1000 --exporter.fhir.export true
@@ -90,6 +130,9 @@ pytest tests/e2e -v
 ```
 
 Without `HMS_E2E_BASE_URL` these tests are skipped.
+
+If RabbitMQ reports `PRECONDITION_FAILED` after an update, it still holds a queue from an older
+version. Delete that queue once; [the load-test guide](loadtests/README.md#docker-stack) shows how.
 
 ### Database migrations
 
@@ -181,13 +224,13 @@ loadtests/               # Locust traffic model, stepped-load runner, results
 compose.yaml             # PostgreSQL + Keycloak for development
 docker/keycloak/         # the hms realm: roles, clients, demo users
 docs/
-├── architecture/overview.md   # C4 diagrams, flows, evaluation plan
+├── architecture/overview.md   # C4 diagrams, flows, evaluation
 └── adr/                       # architecture decision records
 ```
 
 Each module exposes only two things to the others: `public.py` (synchronous
-queries) and `events.py` (domain events). In Phase 2 these become HTTP APIs and
-broker messages.
+queries) and `events.py` (domain events). In the microservices version these become HTTP
+calls and broker messages.
 
 ## Roadmap
 
@@ -195,8 +238,8 @@ broker messages.
 - [x] **Phase 1b:** Admissions & Beds; identity with Keycloak OIDC and role-based access; billing saga
 - [x] **Phase 1c:** PostgreSQL in Docker, Alembic migrations, concurrency control
 - [x] **Phase 1d:** Synthea synthetic data import
-- [ ] **Phase 2:** Extract modules into services with a transactional outbox and a broker
 - [x] **Phase 1e:** Load-test baseline (Locust): found and fixed a pool deadlock; the audit chain is the measured ceiling ([results](loadtests/README.md))
+- [x] **Phase 2:** The same modules as services, with a transactional outbox and a broker, and the three versions compared
 - [ ] **Phase 3:** Chaos tests, observability, written report
 
 ## Documentation
@@ -213,3 +256,5 @@ broker messages.
 - [ADR-0009: Billing as a choreographed saga](docs/adr/0009-billing-as-a-choreographed-saga.md)
 - [ADR-0010: Synthea import through the service layer](docs/adr/0010-synthea-import-through-the-service-layer.md)
 - [ADR-0011: Commit before serialising, bound audit waits](docs/adr/0011-commit-before-serialising-and-bounded-audit-waits.md)
+- [ADR-0012: Split into five services on the monolith's budget](docs/adr/0012-microservices-decomposition.md)
+- [ADR-0013: Write the audit log in the background](docs/adr/0013-asynchronous-audit.md)
