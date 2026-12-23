@@ -1,0 +1,13 @@
+{
+  "version": "m-sync",
+  "still_without_audit_entry": 0,
+  "discharged_without_invoice": 0,
+  "problems": [],
+  "audit_rows": 30803,
+  "discharged": 2434,
+  "chain": {
+    "valid": true,
+    "entries_checked": 30803,
+    "first_invalid_entry_id": null
+  }
+}

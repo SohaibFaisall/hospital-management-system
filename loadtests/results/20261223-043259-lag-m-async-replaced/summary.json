@@ -1,0 +1,654 @@
+{
+  "meta": {
+    "label": "m-async, delay run",
+    "started": "2026-12-23T04:32:59",
+    "commit": "23c462e",
+    "step_seconds": 180,
+    "warmup_seconds": 20,
+    "cpu": "Intel64 Family 6 Model 142 Stepping 12, GenuineIntel",
+    "cores": 8,
+    "ram_gb": 15.7,
+    "os": "Windows 11",
+    "docker_stats": true,
+    "version": "m-async",
+    "clean_tree": true,
+    "image_ids": [
+      "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741"
+    ],
+    "image_created": [
+      "2026-12-22T16:08:46.6098809Z"
+    ],
+    "image_is_current_build": true,
+    "containers": [
+      {
+        "service": "audit-worker",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.3,
+        "memory_mb": 256.0
+      },
+      {
+        "service": "db",
+        "image": "postgres:17-alpine",
+        "image_id": "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325",
+        "cpus": 1.0,
+        "memory_mb": 1024.0
+      },
+      {
+        "service": "gateway",
+        "image": "nginx:1.27-alpine",
+        "image_id": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+        "cpus": 0.2,
+        "memory_mb": 64.0
+      },
+      {
+        "service": "keycloak",
+        "image": "quay.io/keycloak/keycloak:26.4",
+        "image_id": "sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007",
+        "cpus": 1.0,
+        "memory_mb": 1024.0
+      },
+      {
+        "service": "monolith-async",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 2.2,
+        "memory_mb": 1344.0
+      },
+      {
+        "service": "rabbitmq",
+        "image": "rabbitmq:4-management-alpine",
+        "image_id": "sha256:6d46b6db6905068152b2930d3301ec7a8ab5ed4b287e2c8f57f23c86a338cd5a",
+        "cpus": 0.3,
+        "memory_mb": 384.0
+      }
+    ],
+    "lag_probe": true
+  },
+  "steps": [
+    {
+      "users": 10,
+      "requests": 1580,
+      "failures": 0,
+      "rps": 8.815803174750824,
+      "p50_ms": 13.0,
+      "p95_ms": 31.0,
+      "p99_ms": 44.0,
+      "cpu_mean_pct": 20.3,
+      "cpu_max_pct": 57.7,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 117,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 38.0
+        },
+        "GET /patients/{id}": {
+          "requests": 324,
+          "failures": 0,
+          "p50_ms": 11.0,
+          "p95_ms": 24.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 112,
+          "failures": 0,
+          "p50_ms": 12.0,
+          "p95_ms": 22.0
+        },
+        "GET /patients?q=": {
+          "requests": 372,
+          "failures": 0,
+          "p50_ms": 11.0,
+          "p95_ms": 22.0
+        },
+        "GET /wards": {
+          "requests": 158,
+          "failures": 0,
+          "p50_ms": 10.0,
+          "p95_ms": 25.0
+        },
+        "POST /admissions": {
+          "requests": 75,
+          "failures": 0,
+          "p50_ms": 28.0,
+          "p95_ms": 49.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 75,
+          "failures": 0,
+          "p50_ms": 26.0,
+          "p95_ms": 43.0
+        },
+        "POST /appointments": {
+          "requests": 120,
+          "failures": 0,
+          "p50_ms": 18.0,
+          "p95_ms": 35.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 75,
+          "failures": 0,
+          "p50_ms": 9.0,
+          "p95_ms": 15.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 38,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 28.0
+        },
+        "POST /patients": {
+          "requests": 114,
+          "failures": 0,
+          "p50_ms": 12.0,
+          "p95_ms": 25.0
+        }
+      },
+      "containers": {
+        "hms-audit-worker-1": {
+          "cpu_mean": 3.6,
+          "cpu_max": 7.23,
+          "mem_max_mb": 69.25
+        },
+        "hms-db-1": {
+          "cpu_mean": 7.4,
+          "cpu_max": 16.3,
+          "mem_max_mb": 106.5
+        },
+        "hms-gateway-1": {
+          "cpu_mean": 1.0,
+          "cpu_max": 4.28,
+          "mem_max_mb": 9.398
+        },
+        "hms-keycloak-1": {
+          "cpu_mean": 1.8,
+          "cpu_max": 22.97,
+          "mem_max_mb": 403.4
+        },
+        "hms-monolith-async-1": {
+          "cpu_mean": 20.5,
+          "cpu_max": 51.12,
+          "mem_max_mb": 340.5
+        },
+        "hms-rabbitmq-1": {
+          "cpu_mean": 3.1,
+          "cpu_max": 8.18,
+          "mem_max_mb": 103.4
+        }
+      },
+      "window": {
+        "from": "2026-12-23T01:33:26.822097",
+        "to": "2026-12-23T01:36:28.321827"
+      },
+      "audit_lag": {
+        "events": 1402,
+        "missing": 0,
+        "missing_billing": 0,
+        "complete": true,
+        "drain_seconds": 0.016769,
+        "p50_s": 0.041046,
+        "p95_s": 0.065671,
+        "max_s": 0.135108
+      },
+      "invoice_lag": {
+        "slots": 89,
+        "attempts": 89,
+        "discharges": 89,
+        "missed": 0,
+        "ok": 89,
+        "failed": 0,
+        "timed_out": 0,
+        "cleanup_needed": 0,
+        "poll_errors": 0,
+        "complete": true,
+        "error": null,
+        "requests": 356,
+        "requests_per_s": 2.01,
+        "interval_s": 2.0,
+        "poll_interval_s": 0.1,
+        "timeout_s": 30.0,
+        "p50_s": 0.025574600003892556,
+        "p95_s": 0.0383707000000868,
+        "max_s": 0.8613097000052221
+      }
+    },
+    {
+      "users": 50,
+      "requests": 7848,
+      "failures": 0,
+      "rps": 43.77757952118875,
+      "p50_ms": 11.0,
+      "p95_ms": 32.0,
+      "p99_ms": 61.0,
+      "cpu_mean_pct": 25.1,
+      "cpu_max_pct": 79.4,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 575,
+          "failures": 0,
+          "p50_ms": 19.0,
+          "p95_ms": 39.0
+        },
+        "GET /patients/{id}": {
+          "requests": 1478,
+          "failures": 0,
+          "p50_ms": 10.0,
+          "p95_ms": 21.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 600,
+          "failures": 0,
+          "p50_ms": 10.0,
+          "p95_ms": 21.0
+        },
+        "GET /patients?q=": {
+          "requests": 1987,
+          "failures": 0,
+          "p50_ms": 10.0,
+          "p95_ms": 21.0
+        },
+        "GET /wards": {
+          "requests": 806,
+          "failures": 0,
+          "p50_ms": 9.0,
+          "p95_ms": 20.0
+        },
+        "POST /admissions": {
+          "requests": 367,
+          "failures": 0,
+          "p50_ms": 25.0,
+          "p95_ms": 52.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 367,
+          "failures": 0,
+          "p50_ms": 27.0,
+          "p95_ms": 57.0
+        },
+        "POST /appointments": {
+          "requests": 564,
+          "failures": 0,
+          "p50_ms": 15.0,
+          "p95_ms": 29.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 367,
+          "failures": 0,
+          "p50_ms": 10.0,
+          "p95_ms": 22.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 191,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 29.0
+        },
+        "POST /patients": {
+          "requests": 546,
+          "failures": 0,
+          "p50_ms": 11.0,
+          "p95_ms": 27.0
+        }
+      },
+      "containers": {
+        "hms-audit-worker-1": {
+          "cpu_mean": 12.0,
+          "cpu_max": 23.31,
+          "mem_max_mb": 70.15
+        },
+        "hms-db-1": {
+          "cpu_mean": 14.8,
+          "cpu_max": 33.51,
+          "mem_max_mb": 139.9
+        },
+        "hms-gateway-1": {
+          "cpu_mean": 3.0,
+          "cpu_max": 4.55,
+          "mem_max_mb": 10.67
+        },
+        "hms-keycloak-1": {
+          "cpu_mean": 1.5,
+          "cpu_max": 9.23,
+          "mem_max_mb": 410.5
+        },
+        "hms-monolith-async-1": {
+          "cpu_mean": 50.6,
+          "cpu_max": 97.44,
+          "mem_max_mb": 347.3
+        },
+        "hms-rabbitmq-1": {
+          "cpu_mean": 6.6,
+          "cpu_max": 15.24,
+          "mem_max_mb": 104.1
+        }
+      },
+      "window": {
+        "from": "2026-12-23T01:36:36.743228",
+        "to": "2026-12-23T01:39:39.824863"
+      },
+      "audit_lag": {
+        "events": 5394,
+        "missing": 0,
+        "missing_billing": 0,
+        "complete": true,
+        "drain_seconds": 0.038396,
+        "p50_s": 0.043436,
+        "p95_s": 0.078864,
+        "max_s": 0.448245
+      },
+      "invoice_lag": {
+        "slots": 89,
+        "attempts": 89,
+        "discharges": 89,
+        "missed": 0,
+        "ok": 89,
+        "failed": 0,
+        "timed_out": 0,
+        "cleanup_needed": 0,
+        "poll_errors": 0,
+        "complete": true,
+        "error": null,
+        "requests": 356,
+        "requests_per_s": 2.02,
+        "interval_s": 2.0,
+        "poll_interval_s": 0.1,
+        "timeout_s": 30.0,
+        "p50_s": 0.03502459998708218,
+        "p95_s": 0.06550480000441894,
+        "max_s": 1.0290680000034627
+      }
+    },
+    {
+      "users": 100,
+      "requests": 15637,
+      "failures": 0,
+      "rps": 87.06154903134673,
+      "p50_ms": 18.0,
+      "p95_ms": 78.0,
+      "p99_ms": 240.0,
+      "cpu_mean_pct": 44.6,
+      "cpu_max_pct": 75.9,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 1156,
+          "failures": 0,
+          "p50_ms": 27.0,
+          "p95_ms": 100.0
+        },
+        "GET /patients/{id}": {
+          "requests": 3073,
+          "failures": 0,
+          "p50_ms": 14.0,
+          "p95_ms": 52.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 1144,
+          "failures": 0,
+          "p50_ms": 14.0,
+          "p95_ms": 56.0
+        },
+        "GET /patients?q=": {
+          "requests": 3805,
+          "failures": 0,
+          "p50_ms": 14.0,
+          "p95_ms": 48.0
+        },
+        "GET /wards": {
+          "requests": 1577,
+          "failures": 0,
+          "p50_ms": 13.0,
+          "p95_ms": 51.0
+        },
+        "POST /admissions": {
+          "requests": 758,
+          "failures": 0,
+          "p50_ms": 38.0,
+          "p95_ms": 150.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 758,
+          "failures": 0,
+          "p50_ms": 49.0,
+          "p95_ms": 180.0
+        },
+        "POST /appointments": {
+          "requests": 1103,
+          "failures": 0,
+          "p50_ms": 21.0,
+          "p95_ms": 91.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 757,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 58.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 396,
+          "failures": 0,
+          "p50_ms": 32.0,
+          "p95_ms": 110.0
+        },
+        "POST /patients": {
+          "requests": 1110,
+          "failures": 0,
+          "p50_ms": 17.0,
+          "p95_ms": 60.0
+        }
+      },
+      "containers": {
+        "hms-audit-worker-1": {
+          "cpu_mean": 28.8,
+          "cpu_max": 31.47,
+          "mem_max_mb": 70.22
+        },
+        "hms-db-1": {
+          "cpu_mean": 33.8,
+          "cpu_max": 88.25,
+          "mem_max_mb": 175.6
+        },
+        "hms-gateway-1": {
+          "cpu_mean": 6.3,
+          "cpu_max": 7.72,
+          "mem_max_mb": 12.44
+        },
+        "hms-keycloak-1": {
+          "cpu_mean": 2.5,
+          "cpu_max": 26.93,
+          "mem_max_mb": 411.1
+        },
+        "hms-monolith-async-1": {
+          "cpu_mean": 121.6,
+          "cpu_max": 204.67,
+          "mem_max_mb": 358.9
+        },
+        "hms-rabbitmq-1": {
+          "cpu_mean": 11.9,
+          "cpu_max": 21.22,
+          "mem_max_mb": 105.3
+        }
+      },
+      "window": {
+        "from": "2026-12-23T01:39:48.223296",
+        "to": "2026-12-23T01:42:49.848760"
+      },
+      "audit_lag": {
+        "events": 10606,
+        "missing": 0,
+        "missing_billing": 0,
+        "complete": true,
+        "drain_seconds": 7.238612,
+        "p50_s": 1.685678,
+        "p95_s": 7.256255,
+        "max_s": 7.653417
+      },
+      "invoice_lag": {
+        "slots": 89,
+        "attempts": 89,
+        "discharges": 89,
+        "missed": 0,
+        "ok": 89,
+        "failed": 0,
+        "timed_out": 0,
+        "cleanup_needed": 0,
+        "poll_errors": 0,
+        "complete": true,
+        "error": null,
+        "requests": 356,
+        "requests_per_s": 2.01,
+        "interval_s": 2.0,
+        "poll_interval_s": 0.1,
+        "timeout_s": 30.0,
+        "p50_s": 0.04895190001116134,
+        "p95_s": 0.13007529999595135,
+        "max_s": 1.6696463999978732
+      }
+    },
+    {
+      "users": 200,
+      "requests": 20398,
+      "failures": 0,
+      "rps": 113.5020491641036,
+      "p50_ms": 530.0,
+      "p95_ms": 1500.0,
+      "p99_ms": 2100.0,
+      "cpu_mean_pct": 60.9,
+      "cpu_max_pct": 80.0,
+      "endpoints": {
+        "GET /billing/accounts": {
+          "requests": 1472,
+          "failures": 0,
+          "p50_ms": 620.0,
+          "p95_ms": 1200.0
+        },
+        "GET /patients/{id}": {
+          "requests": 4018,
+          "failures": 0,
+          "p50_ms": 480.0,
+          "p95_ms": 960.0
+        },
+        "GET /patients/{id}/fhir": {
+          "requests": 1546,
+          "failures": 0,
+          "p50_ms": 460.0,
+          "p95_ms": 930.0
+        },
+        "GET /patients?q=": {
+          "requests": 5136,
+          "failures": 0,
+          "p50_ms": 390.0,
+          "p95_ms": 870.0
+        },
+        "GET /wards": {
+          "requests": 1995,
+          "failures": 0,
+          "p50_ms": 430.0,
+          "p95_ms": 880.0
+        },
+        "POST /admissions": {
+          "requests": 930,
+          "failures": 0,
+          "p50_ms": 1400.0,
+          "p95_ms": 2100.0
+        },
+        "POST /admissions/{id}/discharge": {
+          "requests": 920,
+          "failures": 0,
+          "p50_ms": 1600.0,
+          "p95_ms": 2300.0
+        },
+        "POST /appointments": {
+          "requests": 1462,
+          "failures": 0,
+          "p50_ms": 720.0,
+          "p95_ms": 1200.0
+        },
+        "POST /beds/{id}/status": {
+          "requests": 918,
+          "failures": 0,
+          "p50_ms": 530.0,
+          "p95_ms": 1000.0
+        },
+        "POST /billing/accounts/{id}/payments": {
+          "requests": 502,
+          "failures": 0,
+          "p50_ms": 890.0,
+          "p95_ms": 1500.0
+        },
+        "POST /patients": {
+          "requests": 1499,
+          "failures": 0,
+          "p50_ms": 530.0,
+          "p95_ms": 1000.0
+        }
+      },
+      "containers": {
+        "hms-audit-worker-1": {
+          "cpu_mean": 14.5,
+          "cpu_max": 32.14,
+          "mem_max_mb": 70.33
+        },
+        "hms-db-1": {
+          "cpu_mean": 98.3,
+          "cpu_max": 108.33,
+          "mem_max_mb": 249.1
+        },
+        "hms-gateway-1": {
+          "cpu_mean": 6.5,
+          "cpu_max": 8.25,
+          "mem_max_mb": 16.4
+        },
+        "hms-keycloak-1": {
+          "cpu_mean": 3.6,
+          "cpu_max": 100.78,
+          "mem_max_mb": 439.7
+        },
+        "hms-monolith-async-1": {
+          "cpu_mean": 210.4,
+          "cpu_max": 231.26,
+          "mem_max_mb": 409.4
+        },
+        "hms-rabbitmq-1": {
+          "cpu_mean": 11.3,
+          "cpu_max": 22.78,
+          "mem_max_mb": 105.2
+        }
+      },
+      "window": {
+        "from": "2026-12-23T01:43:05.504098",
+        "to": "2026-12-23T01:46:07.238911"
+      },
+      "audit_lag": {
+        "events": 13302,
+        "missing": 0,
+        "missing_billing": 0,
+        "complete": true,
+        "drain_seconds": 134.666859,
+        "p50_s": 121.871063,
+        "p95_s": 133.457962,
+        "max_s": 134.940163
+      },
+      "invoice_lag": {
+        "slots": 89,
+        "attempts": 49,
+        "discharges": 49,
+        "missed": 40,
+        "ok": 49,
+        "failed": 0,
+        "timed_out": 0,
+        "cleanup_needed": 0,
+        "poll_errors": 0,
+        "complete": false,
+        "error": null,
+        "requests": 196,
+        "requests_per_s": 1.1,
+        "interval_s": 2.0,
+        "poll_interval_s": 0.1,
+        "timeout_s": 30.0,
+        "p50_s": 0.6152085000067018,
+        "p95_s": 1.204567099979613,
+        "max_s": 2.2758937000180595
+      }
+    }
+  ]
+}

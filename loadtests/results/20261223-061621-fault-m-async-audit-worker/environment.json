@@ -1,0 +1,103 @@
+{
+  "run": "fault-m-async-audit-worker",
+  "started": "2026-12-23T06:16:20",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 10.7,
+    "cpu_max_pct": 14.6,
+    "available_memory_mb": 4582,
+    "mains_power": true
+  },
+  "calibration_s": [
+    0.893,
+    0.904,
+    0.9
+  ],
+  "outside_load": {
+    "valid": true,
+    "mean_pct": 25.5,
+    "busiest_window_pct": 36.9,
+    "windows_system_mean_pct": 5.6,
+    "samples": 52,
+    "longest_gap_s": 5.0,
+    "limits": {
+      "mean_pct": 50.0,
+      "window_pct": 100.0
+    }
+  },
+  "busiest_window": {
+    "starts_s_into_run": 20,
+    "seconds": 60.1,
+    "total_pct": 36.7,
+    "programs_pct": {
+      "AI assistant": 15.7,
+      "Windows services": 10.5,
+      "other": 8.4,
+      "chat app": 0.5
+    }
+  },
+  "cpu_clock_in_run": {
+    "samples": 24,
+    "mean_pct": 146.6,
+    "min_pct": 123.8,
+    "max_pct": 157.2
+  },
+  "host_after": {
+    "cpu_mean_pct": 15.8,
+    "cpu_max_pct": 26.7,
+    "available_memory_mb": 4145,
+    "mains_power": true
+  },
+  "containers": {
+    "audit-worker": {
+      "cpu_seconds": 23.622764,
+      "throttled_seconds": 28.015481,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 17.9,
+      "throttled_seconds_in_run": 24.8
+    },
+    "db": {
+      "cpu_seconds": 46.218534,
+      "throttled_seconds": 0.062683,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 35.8,
+      "throttled_seconds_in_run": 0.1
+    },
+    "gateway": {
+      "cpu_seconds": 7.603728,
+      "throttled_seconds": 0.775242,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 7.4,
+      "throttled_seconds_in_run": 0.4
+    },
+    "keycloak": {
+      "cpu_seconds": 37.306747,
+      "throttled_seconds": 35.697839,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 6.0,
+      "throttled_seconds_in_run": 0.5
+    },
+    "monolith-async": {
+      "cpu_seconds": 208.009807,
+      "throttled_seconds": 7.397813,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 119.9,
+      "throttled_seconds_in_run": 0.8
+    },
+    "rabbitmq": {
+      "cpu_seconds": 28.181434,
+      "throttled_seconds": 32.011767,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 15.2,
+      "throttled_seconds_in_run": 6.1
+    }
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "run": "lag-m-async",
+  "started": "2026-12-23T04:51:56",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 13.3,
+    "cpu_max_pct": 33.8,
+    "available_memory_mb": 3012,
+    "mains_power": true
+  },
+  "calibration_s": [
+    0.903,
+    0.87,
+    0.866
+  ],
+  "outside_load": {
+    "valid": false,
+    "mean_pct": 47.7,
+    "busiest_window_pct": 131.0,
+    "windows_system_mean_pct": 10.5,
+    "samples": 188,
+    "longest_gap_s": 5.0,
+    "limits": {
+      "mean_pct": 50.0,
+      "window_pct": 100.0
+    }
+  },
+  "cpu_clock_in_run": {
+    "samples": 91,
+    "mean_pct": 125.8,
+    "min_pct": 83.6,
+    "max_pct": 159.8
+  },
+  "host_after": {
+    "cpu_mean_pct": 9.7,
+    "cpu_max_pct": 12.3,
+    "available_memory_mb": 4627,
+    "mains_power": true
+  },
+  "containers": {
+    "audit-worker": {
+      "cpu_seconds": 153.803592,
+      "throttled_seconds": 179.484809,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 148.2,
+      "throttled_seconds_in_run": 176.3
+    },
+    "db": {
+      "cpu_seconds": 320.783746,
+      "throttled_seconds": 726.227213,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 310.7,
+      "throttled_seconds_in_run": 726.2
+    },
+    "gateway": {
+      "cpu_seconds": 30.84653,
+      "throttled_seconds": 1.084592,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 30.6,
+      "throttled_seconds_in_run": 0.6
+    },
+    "keycloak": {
+      "cpu_seconds": 54.310401,
+      "throttled_seconds": 31.864923,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 27.2,
+      "throttled_seconds_in_run": 4.5
+    },
+    "monolith-async": {
+      "cpu_seconds": 847.206011,
+      "throttled_seconds": 354.801638,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 762.1,
+      "throttled_seconds_in_run": 349.7
+    },
+    "rabbitmq": {
+      "cpu_seconds": 81.085209,
+      "throttled_seconds": 65.940101,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 70.6,
+      "throttled_seconds_in_run": 49.0
+    }
+  }
+}

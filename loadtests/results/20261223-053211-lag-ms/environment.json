@@ -1,0 +1,142 @@
+{
+  "run": "lag-ms",
+  "started": "2026-12-23T05:32:10",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 18.4,
+    "cpu_max_pct": 33.8,
+    "available_memory_mb": 4118,
+    "mains_power": true
+  },
+  "calibration_s": [
+    0.753,
+    0.754,
+    0.758
+  ],
+  "outside_load": {
+    "valid": true,
+    "mean_pct": 32.3,
+    "busiest_window_pct": 67.5,
+    "windows_system_mean_pct": 3.7,
+    "samples": 159,
+    "longest_gap_s": 5.1,
+    "limits": {
+      "mean_pct": 50.0,
+      "window_pct": 100.0
+    }
+  },
+  "busiest_window": {
+    "starts_s_into_run": 637,
+    "seconds": 60.3,
+    "total_pct": 66.4,
+    "programs_pct": {
+      "AI assistant": 31.2,
+      "Windows services": 28.1,
+      "other": 3.5
+    }
+  },
+  "cpu_clock_in_run": {
+    "samples": 76,
+    "mean_pct": 129.4,
+    "min_pct": 105.1,
+    "max_pct": 162.7
+  },
+  "host_after": {
+    "cpu_mean_pct": 15.7,
+    "cpu_max_pct": 17.6,
+    "available_memory_mb": 3657,
+    "mains_power": true
+  },
+  "containers": {
+    "admissions": {
+      "cpu_seconds": 177.545637,
+      "throttled_seconds": 48.555681,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 164.5,
+      "throttled_seconds_in_run": 47.8
+    },
+    "audit": {
+      "cpu_seconds": 49.30681,
+      "throttled_seconds": 6.272103,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 36.3,
+      "throttled_seconds_in_run": 0.3
+    },
+    "billing": {
+      "cpu_seconds": 131.062273,
+      "throttled_seconds": 167.53233,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 118.1,
+      "throttled_seconds_in_run": 164.8
+    },
+    "billing-worker": {
+      "cpu_seconds": 46.7892,
+      "throttled_seconds": 56.755918,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 45.4,
+      "throttled_seconds_in_run": 52.0
+    },
+    "db": {
+      "cpu_seconds": 273.78306,
+      "throttled_seconds": 14.61614,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 249.1,
+      "throttled_seconds_in_run": 14.6
+    },
+    "keycloak": {
+      "cpu_seconds": 51.215446,
+      "throttled_seconds": 38.011092,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 20.1,
+      "throttled_seconds_in_run": 3.1
+    },
+    "ms-audit-worker": {
+      "cpu_seconds": 131.09644,
+      "throttled_seconds": 114.857755,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 125.3,
+      "throttled_seconds_in_run": 112.0
+    },
+    "ms-gateway": {
+      "cpu_seconds": 23.130468,
+      "throttled_seconds": 4.814529,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 22.9,
+      "throttled_seconds_in_run": 3.0
+    },
+    "patients": {
+      "cpu_seconds": 405.00545,
+      "throttled_seconds": 468.424649,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 324.6,
+      "throttled_seconds_in_run": 433.5
+    },
+    "rabbitmq": {
+      "cpu_seconds": 80.733556,
+      "throttled_seconds": 57.172103,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 66.8,
+      "throttled_seconds_in_run": 33.8
+    },
+    "scheduling": {
+      "cpu_seconds": 92.582301,
+      "throttled_seconds": 29.72953,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 76.8,
+      "throttled_seconds_in_run": 13.8
+    }
+  }
+}

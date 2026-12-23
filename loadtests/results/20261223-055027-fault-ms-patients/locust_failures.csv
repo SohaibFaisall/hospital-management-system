@@ -1,0 +1,11 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+GET,GET /patients/{id},LocustBadStatusCode(code=504),15,2026-12-23T02:51:38Z,2026-12-23T02:51:43Z
+GET,GET /patients/{id}/fhir,LocustBadStatusCode(code=502),84,2026-12-23T02:51:33Z,2026-12-23T02:52:37Z
+POST,POST /patients,LocustBadStatusCode(code=504),4,2026-12-23T02:51:38Z,2026-12-23T02:51:40Z
+GET,GET /patients?q=,LocustBadStatusCode(code=504),17,2026-12-23T02:51:38Z,2026-12-23T02:51:46Z
+GET,GET /patients/{id}/fhir,LocustBadStatusCode(code=504),8,2026-12-23T02:51:39Z,2026-12-23T02:51:43Z
+POST,POST /patients,LocustBadStatusCode(code=502),66,2026-12-23T02:51:33Z,2026-12-23T02:52:37Z
+POST,POST /appointments,LocustBadStatusCode(code=503),83,2026-12-23T02:51:33Z,2026-12-23T02:52:35Z
+POST,POST /admissions,LocustBadStatusCode(code=503),53,2026-12-23T02:51:33Z,2026-12-23T02:52:35Z
+GET,GET /patients?q=,LocustBadStatusCode(code=502),239,2026-12-23T02:51:33Z,2026-12-23T02:52:37Z
+GET,GET /patients/{id},LocustBadStatusCode(code=502),195,2026-12-23T02:51:32Z,2026-12-23T02:52:37Z

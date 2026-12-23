@@ -1,0 +1,92 @@
+{
+  "run": "lag-m-async",
+  "started": "2026-12-23T05:11:15",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 9.6,
+    "cpu_max_pct": 14.6,
+    "available_memory_mb": 4178,
+    "mains_power": true
+  },
+  "calibration_s": [
+    0.883,
+    0.872,
+    0.842
+  ],
+  "outside_load": {
+    "valid": true,
+    "mean_pct": 44.7,
+    "busiest_window_pct": 56.0,
+    "windows_system_mean_pct": 4.0,
+    "samples": 194,
+    "longest_gap_s": 5.0,
+    "limits": {
+      "mean_pct": 50.0,
+      "window_pct": 100.0
+    }
+  },
+  "cpu_clock_in_run": {
+    "samples": 94,
+    "mean_pct": 127.4,
+    "min_pct": 97.4,
+    "max_pct": 156.2
+  },
+  "host_after": {
+    "cpu_mean_pct": 22.8,
+    "cpu_max_pct": 30.3,
+    "available_memory_mb": 3789,
+    "mains_power": true
+  },
+  "containers": {
+    "audit-worker": {
+      "cpu_seconds": 161.414461,
+      "throttled_seconds": 196.540654,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 154.6,
+      "throttled_seconds_in_run": 191.6
+    },
+    "db": {
+      "cpu_seconds": 332.425153,
+      "throttled_seconds": 794.41197,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 321.0,
+      "throttled_seconds_in_run": 794.2
+    },
+    "gateway": {
+      "cpu_seconds": 31.980774,
+      "throttled_seconds": 0.77152,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 31.7,
+      "throttled_seconds_in_run": 0.1
+    },
+    "keycloak": {
+      "cpu_seconds": 48.253084,
+      "throttled_seconds": 26.116271,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 22.9,
+      "throttled_seconds_in_run": 3.3
+    },
+    "monolith-async": {
+      "cpu_seconds": 886.639801,
+      "throttled_seconds": 355.696714,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 788.5,
+      "throttled_seconds_in_run": 347.8
+    },
+    "rabbitmq": {
+      "cpu_seconds": 83.920568,
+      "throttled_seconds": 65.030601,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 72.0,
+      "throttled_seconds_in_run": 44.1
+    }
+  }
+}

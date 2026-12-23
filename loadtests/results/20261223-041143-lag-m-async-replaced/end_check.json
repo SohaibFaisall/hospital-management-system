@@ -1,0 +1,23 @@
+{
+  "version": "m-async",
+  "still_without_audit_entry": 0,
+  "discharged_without_invoice": 0,
+  "problems": [],
+  "published": 29803,
+  "audit_rows": 29803,
+  "lost": {},
+  "unexpected_audit_entries": 0,
+  "discharged": 2320,
+  "invoices_missing": [],
+  "invoices_repeated": [],
+  "chain": {
+    "valid": true,
+    "entries_checked": 29803,
+    "first_invalid_entry_id": null
+  },
+  "dead_letters": {
+    "audit.all.dead": 0,
+    "billing.admissions.dead": 0,
+    "hms.unrouted": 0
+  }
+}

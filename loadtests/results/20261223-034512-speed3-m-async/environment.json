@@ -1,0 +1,92 @@
+{
+  "run": "speed3-m-async",
+  "started": "2026-12-23T03:45:11",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 9.7,
+    "cpu_max_pct": 14.2,
+    "available_memory_mb": 3676,
+    "mains_power": true
+  },
+  "calibration_s": [
+    0.911,
+    0.883,
+    0.898
+  ],
+  "outside_load": {
+    "valid": true,
+    "mean_pct": 40.6,
+    "busiest_window_pct": 70.7,
+    "windows_system_mean_pct": 11.3,
+    "samples": 72,
+    "longest_gap_s": 5.0,
+    "limits": {
+      "mean_pct": 50.0,
+      "window_pct": 100.0
+    }
+  },
+  "cpu_clock_in_run": {
+    "samples": 34,
+    "mean_pct": 129.7,
+    "min_pct": 98.4,
+    "max_pct": 155.4
+  },
+  "host_after": {
+    "cpu_mean_pct": 24.0,
+    "cpu_max_pct": 34.8,
+    "available_memory_mb": 4166,
+    "mains_power": true
+  },
+  "containers": {
+    "audit-worker": {
+      "cpu_seconds": 46.788534,
+      "throttled_seconds": 34.113695,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 40.3,
+      "throttled_seconds_in_run": 30.6
+    },
+    "db": {
+      "cpu_seconds": 107.886914,
+      "throttled_seconds": 224.246917,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 96.4,
+      "throttled_seconds_in_run": 224.2
+    },
+    "gateway": {
+      "cpu_seconds": 11.114245,
+      "throttled_seconds": 0.441012,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 10.9,
+      "throttled_seconds_in_run": 0.1
+    },
+    "keycloak": {
+      "cpu_seconds": 41.095925,
+      "throttled_seconds": 32.354896,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 11.1,
+      "throttled_seconds_in_run": 1.4
+    },
+    "monolith-async": {
+      "cpu_seconds": 349.967996,
+      "throttled_seconds": 105.016291,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 253.4,
+      "throttled_seconds_in_run": 99.6
+    },
+    "rabbitmq": {
+      "cpu_seconds": 35.89345,
+      "throttled_seconds": 36.37763,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 23.1,
+      "throttled_seconds_in_run": 13.6
+    }
+  }
+}

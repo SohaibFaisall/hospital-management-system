@@ -1,0 +1,436 @@
+{
+  "version": "ms",
+  "service": "billing-worker",
+  "users": 50,
+  "started": "2026-12-23T05:59:42",
+  "stack": {
+    "version": "ms",
+    "commit": "b33b96d",
+    "clean_tree": true,
+    "image_ids": [
+      "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741"
+    ],
+    "image_created": [
+      "2026-12-22T16:08:46.6098809Z"
+    ],
+    "image_is_current_build": true,
+    "containers": [
+      {
+        "service": "admissions",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.6,
+        "memory_mb": 224.0
+      },
+      {
+        "service": "audit",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.2,
+        "memory_mb": 192.0
+      },
+      {
+        "service": "billing",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.3,
+        "memory_mb": 192.0
+      },
+      {
+        "service": "billing-worker",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.2,
+        "memory_mb": 128.0
+      },
+      {
+        "service": "db",
+        "image": "postgres:17-alpine",
+        "image_id": "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325",
+        "cpus": 1.0,
+        "memory_mb": 1024.0
+      },
+      {
+        "service": "keycloak",
+        "image": "quay.io/keycloak/keycloak:26.4",
+        "image_id": "sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007",
+        "cpus": 1.0,
+        "memory_mb": 1024.0
+      },
+      {
+        "service": "ms-audit-worker",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.3,
+        "memory_mb": 128.0
+      },
+      {
+        "service": "ms-gateway",
+        "image": "nginx:1.27-alpine",
+        "image_id": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+        "cpus": 0.1,
+        "memory_mb": 64.0
+      },
+      {
+        "service": "patients",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.7,
+        "memory_mb": 480.0
+      },
+      {
+        "service": "rabbitmq",
+        "image": "rabbitmq:4-management-alpine",
+        "image_id": "sha256:6d46b6db6905068152b2930d3301ec7a8ab5ed4b287e2c8f57f23c86a338cd5a",
+        "cpus": 0.3,
+        "memory_mb": 384.0
+      },
+      {
+        "service": "scheduling",
+        "image": "hms:dev",
+        "image_id": "sha256:42c98c4cf0f1efabd84dd15949d0197739e33dfb26312d29fcd3fcbb5f0bc741",
+        "cpus": 0.3,
+        "memory_mb": 256.0
+      }
+    ]
+  },
+  "times": {
+    "traffic_start": 1797994787.2112792,
+    "stop_issued": 1797994847.2116036,
+    "stopped": 1797994849.3136785,
+    "start_issued": 1797994909.3139467,
+    "back": 1797994910.8773167,
+    "end": 1797995030.8804505
+  },
+  "sample_errors": 0,
+  "drain_after_back_s": 18.915645,
+  "drained_under_load": true,
+  "final_drain": {
+    "seconds": 0.075171,
+    "unaudited": 0,
+    "unbilled": 0,
+    "errors": 0,
+    "stale": false
+  },
+  "locust_differences": [],
+  "other_problems": [],
+  "locust_discharges": 528,
+  "discharged_before": 0,
+  "published": 8065,
+  "audit_rows": 8065,
+  "lost": {},
+  "unexpected_audit_entries": 0,
+  "discharged": 528,
+  "invoices_missing": [],
+  "invoices_repeated": [],
+  "chain": {
+    "valid": true,
+    "entries_checked": 8065,
+    "first_invalid_entry_id": null
+  },
+  "dead_letters": {
+    "audit.all.dead": 0,
+    "billing.admissions.dead": 0,
+    "hms.unrouted": 0
+  },
+  "problems": [],
+  "phases": {
+    "GET /billing/accounts": {
+      "healthy": {
+        "requests": 189,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 2,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 215,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 4,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 379,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "GET /patients/{id}": {
+      "healthy": {
+        "requests": 498,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 21,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 520,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 15,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 1039,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "GET /patients/{id}/fhir": {
+      "healthy": {
+        "requests": 203,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 7,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 192,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 8,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 376,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "GET /wards": {
+      "healthy": {
+        "requests": 286,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 14,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 273,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 6,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 516,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "POST /appointments": {
+      "healthy": {
+        "requests": 215,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 3,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 188,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 4,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 385,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "GET /patients?q=": {
+      "healthy": {
+        "requests": 637,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 18,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 637,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 23,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 1283,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "POST /patients": {
+      "healthy": {
+        "requests": 208,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 3,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 210,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 3,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 392,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "POST /admissions": {
+      "healthy": {
+        "requests": 121,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 5,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 137,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 2,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 263,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "POST /admissions/{id}/discharge": {
+      "healthy": {
+        "requests": 121,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 5,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 137,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 2,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 263,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "POST /beds/{id}/status": {
+      "healthy": {
+        "requests": 121,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 5,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 137,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 2,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 263,
+        "failures": 0,
+        "by_status": {}
+      }
+    },
+    "POST /billing/accounts/{id}/payments": {
+      "healthy": {
+        "requests": 61,
+        "failures": 0,
+        "by_status": {}
+      },
+      "stopping": {
+        "requests": 1,
+        "failures": 0,
+        "by_status": {}
+      },
+      "down": {
+        "requests": 59,
+        "failures": 0,
+        "by_status": {}
+      },
+      "starting": {
+        "requests": 0,
+        "failures": 0,
+        "by_status": {}
+      },
+      "recovery": {
+        "requests": 111,
+        "failures": 0,
+        "by_status": {}
+      }
+    }
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "run": "speed3-m-sync",
+  "started": "2026-12-23T03:35:36",
+  "exit_code": 0,
+  "mains_power_throughout": true,
+  "first_seen_on_battery": null,
+  "host_before": {
+    "cpu_mean_pct": 6.1,
+    "cpu_max_pct": 13.2,
+    "available_memory_mb": 3547,
+    "mains_power": true
+  },
+  "calibration_s": [
+    0.824,
+    0.838,
+    0.835
+  ],
+  "outside_load": {
+    "valid": true,
+    "mean_pct": 26.5,
+    "busiest_window_pct": 39.6,
+    "windows_system_mean_pct": 6.4,
+    "samples": 72,
+    "longest_gap_s": 5.0,
+    "limits": {
+      "mean_pct": 50.0,
+      "window_pct": 100.0
+    }
+  },
+  "cpu_clock_in_run": {
+    "samples": 34,
+    "mean_pct": 136.2,
+    "min_pct": 102.6,
+    "max_pct": 161.1
+  },
+  "host_after": {
+    "cpu_mean_pct": 5.0,
+    "cpu_max_pct": 7.2,
+    "available_memory_mb": 3533,
+    "mains_power": true
+  },
+  "containers": {
+    "db": {
+      "cpu_seconds": 69.829206,
+      "throttled_seconds": 16.624722,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 63.0,
+      "throttled_seconds_in_run": 16.6
+    },
+    "gateway": {
+      "cpu_seconds": 11.005627,
+      "throttled_seconds": 0.583214,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 10.8,
+      "throttled_seconds_in_run": 0.1
+    },
+    "keycloak": {
+      "cpu_seconds": 37.13472,
+      "throttled_seconds": 30.072605,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 10.0,
+      "throttled_seconds_in_run": 1.0
+    },
+    "monolith": {
+      "cpu_seconds": 300.05571,
+      "throttled_seconds": 4.53542,
+      "oom_killed": false,
+      "restarts": 0,
+      "cpu_seconds_in_run": 217.6,
+      "throttled_seconds_in_run": 1.9
+    }
+  }
+}
