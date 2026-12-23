@@ -50,7 +50,6 @@ signing keys and opens connections), then runs each step for 60 s. Results go to
 |---|---|
 | [`20261220-180922-before-fix`](results/20261220-180922-before-fix/summary.md) | Deadlock at 200 staff: 9.8 req/s, 31 s timeouts |
 | [`20261220-181532-after-fix`](results/20261220-181532-after-fix/summary.md) | 97 req/s at 200 staff, no failures; the audit chain is the ceiling |
-
 | [`20261221-152428-m-sync`](results/20261221-152428-m-sync/summary.md) | A first run in Docker, before Phase 2 was finished; not part of the comparison |
 | [`20261223-063500-comparison`](results/20261223-063500-comparison.md) | **The comparison of all three versions**: every table, and the list of its 16 folders |
 
@@ -62,6 +61,10 @@ Folders from 23 December that end in `-discarded` or `-replaced` are kept but no
 lost mains power, three were made before the load of other programs was recorded, and six were
 over the limit for that load. The [plan](results/20261223-004500-plan.md) has the rules. It was
 changed twice during the day, and each change says which results had been seen.
+
+After the runs, the program names in five `environment.json` files (`programs_pct`) were replaced
+with categories by `generalise_programs.py`, because they say what was installed on the laptop.
+Nothing else in the recorded files was changed.
 
 ## Repeating the comparison
 
@@ -80,7 +83,8 @@ changed twice during the day, and each change says which results had been seen.
    | Fault, one per service (no `--host`) | `fault_test.py --service <service>` |
 
 5. After each speed or delay run, `run_record.py --version <version> --out <folder>` checks that
-   nothing was lost.
+   nothing was lost. M-sync has no outbox to compare, so there it checks only the hash chain and
+   missing invoices.
 6. Name the folders `<timestamp>-speed<n>-<version>` and `<timestamp>-lag-<version>`, then build
    the tables: `python loadtests/compare_results.py <yyyymmdd> > comparison.md`.
 
@@ -88,6 +92,8 @@ The script that ran this sequence on 23 December is not in the repository. It al
 reads before each run, and wrote an `environment.json` with the load of other programs
 (`OutsideLoad` in `run_record.py`), mains power and each container's CPU. `compare_results.py`
 needs that file.
+
+If you record program names in that file, run `generalise_programs.py` before you commit it.
 
 Take speed figures only from runs **without** `--lag-probe`. The probe added 2.0 to 2.5 requests
 per second in the steps it completed, and more in MS than in the monolith.
@@ -151,8 +157,8 @@ python loadtests/fault_test.py --version ms --service patients
 
 `--service` takes `patients`, `scheduling`, `admissions`, `billing`, `audit`, `billing-worker`
 or `ms-audit-worker` for `ms`, and `audit-worker` for `m-async`; M-sync is one process. It writes
-`fault_<service>.md` (requests and failures per endpoint and phase, backlog, drain time, end
-check) and exits with code 1 if anything was lost or could not be checked. Prepare the stack
+`fault_<service>.md` (requests and failures per endpoint and phase, backlog, the time until events
+from before the return were processed, end check) and exits with code 1 if anything was lost or could not be checked. Prepare the stack
 again before the next run.
 
 When the system fails, the inpatient task no longer uses up its beds: a refused or lost

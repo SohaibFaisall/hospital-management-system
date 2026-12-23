@@ -13,7 +13,7 @@ components (modules) inside the application.
 Phase 1 built the modular monolith, which this document describes. Phase 2 runs the same
 modules as services, using the boundaries and events defined here
 ([ADR-0012](../adr/0012-microservices-decomposition.md)), and measures both under the same
-traffic (see [Evaluation](#evaluation)).
+traffic model (see [Evaluation](#evaluation)).
 
 ## Level 1: System context
 

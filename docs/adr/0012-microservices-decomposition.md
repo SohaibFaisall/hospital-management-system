@@ -88,9 +88,9 @@ Seconds held back by the CPU limit, in 90 s at 150 staff:
 | `rabbitmq` | 3.4 | 7.1 | 5.6 |
 | `ms-gateway` | 0.3 | 1.8 | 1.7 |
 
-**The criterion was p95.** The first retune had the best throughput and median, but it doubled
-p95, because Admissions became the bottleneck. With another criterion, another split would
-have been chosen.
+**The criterion was p95.** The first retune had the best throughput and median, but p95 doubled
+and Admissions was held back most. With another criterion, another split would have been
+chosen.
 
 ## Evidence
 
@@ -109,41 +109,61 @@ background. The step from M-sync to M-async is in [ADR-0013](0013-asynchronous-a
 | 50 | application CPU, % of one core | 71 (68 to 72) | 88 (83 to 92) | 24% higher |
 | 50 | application memory, MB | 612 (549 to 619) | 687 (645 to 731) | 12% higher |
 
+Simulated staff wait for each answer, so a slow version also gets fewer requests. From 100 staff
+on, throughput and p95 are therefore two views of one limit, not two separate findings.
+
 - **Up to 50 staff**, throughput and p95 cannot be told apart. MS used more CPU for the same
   work.
 - **From 100 staff**, MS served fewer requests and answered more slowly.
 - **At 200 staff**, MS also refused 70, 107 and 72 requests in its three runs (1.7% to 2.6%).
   All were 503s on admissions and appointments, the two calls that depend on Patients. The
-  monolith versions had no failed request.
+  requests per second include them: MS served 66.0 to 68.3 successful ones. The monolith
+  versions had no failed request.
 
-**Our explanation, not a measurement:** Patients reached its share. Its container averaged 62
-to 66% of one core from 100 staff on, against a limit of 70%, and was held back for 131 s (130
-to 134) per run. At 200 staff the MS application tier used only 184% of its 300%: the other
-containers had spare CPU that Patients could not use. In the monolith all modules share one
-pool. A split with more CPU for Patients might do better at this load.
+**Our explanation, not a measurement:** with this split, Patients reached its share first. Its
+container averaged 62 to 66% of one core from 100 staff on, against a limit of 70%, and was held
+back for 131 s (130 to 134) per run. At 200 staff the MS application tier used 184% of its 300%,
+but Patients could not use the rest. In the monolith all modules share one pool.
+
+**How high the ceiling is depends on the split, and the final runs tested only one.**
+
+- More CPU for Patients may only move the limit. The first retune gave it 0.9 instead of 0.6
+  CPUs, taken from other containers. Throughput at 150 staff rose only from 78.3 to 84.7
+  requests per second, p95 doubled, and Admissions was held back instead.
+- Patients was not the only container held back. Billing was too, for 72 s (53 to 79) per run
+  against its limit of 0.3.
+- Each service runs one process, the monolith four. That may also limit MS.
+- **An open conflict:** in development, this same split served 81.8 requests per second at 150
+  staff. The final runs gave 66.8 at 100 and 68.8 at 200. We do not know why.
 
 ### Stopping one service
 
 One run each, 50 staff: 60 s healthy, 60 s stopped, 120 s recovery.
 
-| Stopped | Failed while stopped | Backlog clear after return | Lost events |
-|---|---:|---:|---:|
-| `patients` | 677 of 891 requests | 0.6 s | 0 of 6,329 |
-| `billing-worker` | 0 of 2,705 | 18.9 s | 0 of 8,065 |
-| `ms-audit-worker` | 0 of 2,680 | 29.3 s | 0 of 8,212 |
+| Stopped | Failed while stopped | Older events processed | Queue empty | Lost events |
+|---|---:|---:|---:|---:|
+| `patients` | 677 of 891 requests | 0.6 s | no queue | 0 of 6,329 |
+| `billing-worker` | 0 of 2,705 | 18.9 s | 25.0 s | 0 of 8,065 |
+| `ms-audit-worker` | 0 of 2,680 | 29.3 s | 49.5 s | 0 of 8,212 |
 
-- **Workers can stop without any failed request.** Their work waits and is caught up.
+Both times count from the return of the service. "Older events" were written before it. The queue
+empties later, because new events keep arriving.
+
+- **Either worker could stop for a minute without a failed request.** Its work waited and was
+  caught up.
 - **Patients is a hard dependency.** Every patient request, admission and appointment failed.
-  Wards, billing lists and payments went on without a failure.
+  Wards, billing lists and payments went on without a failure. Only 891 requests were sent,
+  against about 2,700 in the other tests, because a failed one took 2.8 s (median) and staff
+  wait for the answer.
 - Discharges and bed changes were **not tested** in that minute: without new admissions, the
   simulated staff sent none.
 - M-sync is one process, so it has nothing to stop separately. That is stated, not measured.
 
 ## Consequences
 
-- ✅ Background work can fail without the staff noticing.
+- ✅ A background worker can stop for a while without failed requests.
 - ✅ Domain code is unchanged, so the comparison is about architecture.
-- ⚠️ More containers cost more CPU and memory at the same load.
+- ⚠️ At 50 staff, MS used 24% more CPU and 12% more memory than M-async for the same work.
 - ⚠️ CPU cannot move between services. The split has to match the traffic.
 - ⚠️ A stopped service answers with the gateway's **502, without `Retry-After`**, and sometimes
   504. In the Patients test, 584 requests got 502 and 44 got 504. Only calls between services
@@ -158,12 +178,18 @@ One run each, 50 staff: 60 s healthy, 60 s stopped, 120 s recovery.
 ## Threats to validity
 
 - **One laptop.** The load generator, database and application share 4 cores (8 threads).
-  Windows and other programs run there too. Runs with too much outside load were repeated
-  under a rule in the plan, which was added after the first pass had been seen.
+  Windows and other programs run there too.
+- **The rule for outside load came after the first pass had been seen.** In that pass, M-async
+  served 59.9 requests per second at 200 staff, M-sync 113.4 and MS 50.9. Outside load had not
+  been recorded, so the whole pass was replaced. Attempts over the limit were repeated. A cap on
+  repeats was added later, after all speed runs; no run reached it without a valid attempt.
+- **The load is closed-loop.** Staff wait for each answer, so a slow version gets fewer requests.
+  At 100 and 200 staff the versions did different amounts of work, and their CPU cannot be
+  compared directly. At 200 staff MS used about 27 ms of CPU per request, M-async about 21 ms.
 - **Three runs per version** show spread but do not support a significance test. Delay and fault
   runs were made once.
-- **The MS split was tuned** on single runs of this same workload. The monolith split was not
-  retuned.
+- **The MS split was tuned** on single runs of this same workload, and other splits were not
+  tried in the final runs. The monolith split was not retuned.
 - **Processes differ:** four for the monolith, one per service.
 - **One PostgreSQL server** for all services. Separate servers would isolate faults better and
   cost more.

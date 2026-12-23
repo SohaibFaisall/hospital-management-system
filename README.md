@@ -11,7 +11,7 @@ microservices, to measure the trade-offs between the two on a realistic domain.
 
 ## Results in short
 
-Three versions were measured on one laptop, with the same code, traffic and hardware budget
+Three versions were measured on one laptop, with the same code, traffic model and hardware budget
 (3 CPUs and 2 GB for the application). M-sync is the monolith. M-async is the monolith with its
 audit log written in the background. MS is the microservices version.
 
@@ -25,14 +25,17 @@ audit log written in the background. MS is the microservices version.
 | Application memory at 50 staff | 361 MB | 612 MB | 687 MB |
 
 Medians of three runs. At 50 staff, the ranges of throughput and p95 overlap, so the versions
-cannot be told apart there.
+cannot be told apart there. At 200 staff, M-sync and M-async (115.3 and 107.8) cannot be told
+apart either. Simulated staff wait for each answer, so a slow version also gets fewer requests:
+at 200 staff, throughput and p95 are not independent.
 
 - **Splitting the system** cost CPU and memory at 10 to 100 staff, and throughput from 100 staff
   on.
-- **Background audit** did not raise the ceiling. At 200 staff, the monolith's audit log fell more
-  than two minutes behind.
-- **Fault isolation is real, but partial.** Stopping the billing or audit worker caused no failed
-  request and lost no event. Stopping Patients made admissions and appointments fail too.
+- **Background audit** gave the monolith no clear gain at the ceiling. At 200 staff, its audit log
+  fell more than two minutes behind.
+- **Fault isolation is real, but partial.** Stopping the billing or audit worker for a minute
+  caused no failed request and lost no event. Stopping Patients made admissions and appointments
+  fail too. Each fault was tested once.
 
 These numbers describe this system on this laptop, not microservices in general. Read the details
 and the limits in [ADR-0012](docs/adr/0012-microservices-decomposition.md) and

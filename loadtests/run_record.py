@@ -5,8 +5,10 @@ containers around it, and whether the system lost anything under the load.
 
 The command waits for the background work to end, then checks that every outbox event has an
 audit entry, every discharged admission has exactly one invoice, the hash chain is valid and
-the dead-letter queues are empty. It writes `end_check.json` to the folder and exits with code
-1 if anything is wrong. It runs after the measurement, so it costs the numbers nothing.
+the dead-letter queues are empty. M-sync has no outbox and no broker: there it checks only the
+chain, and that no discharged admission is without an invoice. It writes `end_check.json` to the
+folder and exits with code 1 if anything is wrong. It runs after the measurement, so it costs the
+numbers nothing.
 """
 
 import argparse

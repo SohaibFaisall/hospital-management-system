@@ -39,8 +39,12 @@ stays in the request, so only the audit changes.
 ## Evidence
 
 Speed: three runs per version, median (minimum to maximum). "Overlap" means that the ranges
-touch, so these runs cannot tell the versions apart. Delays: one run per version, 180 s per
+touch, so these runs cannot tell the versions apart. "One step" means that they are one rounding
+step of Locust apart, which is no clear difference either. Delays: one run per version, 180 s per
 step.
+
+Simulated staff wait for each answer, so a slow version gets fewer requests. At 100 and 200 staff,
+throughput and response time are not independent, and CPU belongs to different amounts of work.
 
 ### Requests per second
 
@@ -50,15 +54,15 @@ step.
 | 25 | 21.2 (20.6 to 21.8) | 21.9 (21.4 to 22.0) | 21.5 (21.3 to 21.6) | overlap | overlap |
 | 50 | 43.3 (42.4 to 44.1) | 42.8 (42.2 to 42.9) | 42.0 (41.9 to 43.5) | overlap | overlap |
 | 100 | 84.2 (83.1 to 84.4) | 83.5 (83.2 to 84.3) | 66.8 (64.5 to 68.7) | overlap | lower, -20% |
-| 200 | 115.3 (111.2 to 122.9) | 107.8 (102.0 to 111.2) | 68.8 (67.8 to 69.5) | lower, -6% | lower, -36% |
+| 200 | 115.3 (111.2 to 122.9) | 107.8 (102.0 to 111.2) | 68.8 (67.8 to 69.5) | overlap | lower, -36% |
 
 ### p50, ms
 
 | Staff | M-sync | M-async | MS | M-sync to M-async | M-async to MS |
 |---:|---:|---:|---:|---|---|
-| 10 | 20 (18 to 20) | 16 (15 to 17) | 14 (13 to 14) | lower | lower |
+| 10 | 20 (18 to 20) | 16 (15 to 17) | 14 (13 to 14) | one step | one step |
 | 25 | 16 (16 to 17) | 12 (12 to 13) | 12 (12 to 12) | lower | overlap |
-| 50 | 14 (13 to 14) | 12 (11 to 12) | 13 (13 to 15) | lower | higher |
+| 50 | 14 (13 to 14) | 12 (11 to 12) | 13 (13 to 15) | one step | one step |
 | 100 | 17 (14 to 18) | 16 (15 to 17) | 290 (240 to 320) | overlap | higher |
 | 200 | 510 (430 to 580) | 530 (490 to 640) | 2200 (2100 to 2200) | overlap | higher |
 
@@ -70,7 +74,7 @@ step.
 | 25 | 45 (40 to 45) | 32 (31 to 35) | 30 (30 to 33) | lower | overlap |
 | 50 | 40 (40 to 41) | 37 (33 to 47) | 64 (37 to 76) | overlap | overlap |
 | 100 | 96 (58 to 130) | 73 (58 to 88) | 860 (810 to 880) | overlap | higher |
-| 200 | 1400 (1100 to 1400) | 1500 (1500 to 1800) | 2900 (2700 to 2900) | higher | higher |
+| 200 | 1400 (1100 to 1400) | 1500 (1500 to 1800) | 2900 (2700 to 2900) | one step | higher |
 
 ### Application-tier CPU, % of one core
 
@@ -79,6 +83,8 @@ step.
 | 50 | 47 (47 to 50) | 71 (68 to 72) | 88 (83 to 92) |
 | 100 | 97 (84 to 100) | 146 (138 to 147) | 176 (173 to 178) |
 | 200 | 185 (184 to 189) | 224 (219 to 234) | 184 (182 to 188) |
+
+At 200 staff that is about 16 ms of CPU per request in M-sync, 21 ms in M-async and 27 ms in MS.
 
 ### Application-tier memory, MB
 
@@ -101,6 +107,12 @@ step.
 | 200 | M-async | 12,810 | 147.3 | 156.2 | 156.8 |
 | 200 | MS | 7,825 | 0.210 | 0.472 | 0.961 |
 
+The three M-async attempts over the limit for outside load gave other medians at 100 staff: 28.2,
+1.7 and 9.9 s. At 200 staff they gave 135, 122 and 129 s. So "minutes behind at 200 staff" is
+stable, but the 21 s at 100 staff is not.
+
+In the MS run, 401 of 12,217 requests failed at 200 staff. The other two versions had no failures.
+
 ### Invoice delay, seconds from the discharge response to the invoice
 
 89 discharges per version and step, checked every 0.1 s.
@@ -121,24 +133,36 @@ be compared.
 
 **M-sync to M-async: the effect of background audit.**
 
-- Up to 50 staff the median was 2 to 4 ms lower. p95 was lower at 10 and 25 staff.
-- It did **not** raise the ceiling. At 200 staff, throughput was 6% lower and p95 slightly
-  higher. The throughput ranges almost touch, so treat this as a small difference at most. In
-  the speed runs, M-async also starts that step with audit work left over from 100 staff.
+- It made light load slightly faster. p95 was lower at 10 and 25 staff, and the median at 25.
+- It gave **no clear gain at the ceiling**. At 200 staff the speed runs cannot tell the two
+  versions apart. Their medians favour M-sync (115.3 against 107.8 requests per second), but
+  M-async starts that step with audit work left over from 100 staff. The delay runs clear that
+  work first, and they point the other way: 109.1 for M-async against 100.2 for M-sync. Those
+  are single runs with a probe.
 - It cost more: about 50% more application CPU at 50 and 100 staff, and 60 to 70% more memory.
 - **From 100 staff the background audit fell behind.** The median delay was 21 s at 100 staff
-  and 147 s at 200. After the load stopped, the backlog took 22 s and 157 s to clear. At 200
-  staff events came in faster than they were recorded, so a longer load would probably give a
-  longer delay.
+  (2 to 28 s in the other attempts) and 147 s at 200 (122 to 135 s). After the load stopped, the
+  backlog took 22 s and 157 s to clear. At 200 staff events came in faster than they were
+  recorded, so a longer load would probably give a longer delay.
 
 *Our explanation, not a measurement:* the work moved instead of disappearing. Every event is now
-written to the outbox, sent, and written again to the log. At 200 staff PostgreSQL averaged
-93% of its one CPU in M-async and 57% in M-sync, so the database is the likely new limit.
+written to the outbox, sent, and written again to the log. Two limits were close at 200 staff,
+and we did not test which one holds M-async back:
 
-*Why the audit fell behind is only partly known.* In the delay run at 100 staff, the audit
-worker averaged 28% of one core against a limit of 30%. At 200 staff it used only 11%, so it was
-mostly waiting. The database was at 98%, and the relay shares a busy web process. We did not
-measure which of the two slowed it down.
+- PostgreSQL averaged 93% of its one CPU, against 57% in M-sync.
+- The monolith's container averaged 196 to 202% of its 220% and was held back for 60 to 100 s
+  per run. In M-sync it may use 280%.
+
+*Why the audit fell behind is only partly known.* None of these causes was tested:
+
+- **The worker's CPU share, at 100 staff.** The worker averaged 28% of one core against a limit
+  of 30%, for about 58 events per second. At that cost per event, the limit allows about 61. The
+  delay there probably depends on the share we chose. MS has the same share, but got only about
+  46 events per second.
+- **The database or the relay, at 200 staff.** The worker used only 11%, so it was mostly
+  waiting. The database was at 98%, and the relay shares a busy web process.
+- **The number of relays.** M-async has one active relay in total. MS has one per service that
+  publishes events.
 
 **M-async to MS: the effect of splitting.**
 
@@ -151,16 +175,18 @@ measure which of the two slowed it down.
   at 100 staff).
 
 **When the audit worker stops** (one run each, 50 staff, 60 s): no request failed in either
-version, and no event was lost. The backlog was clear 29.0 s after the worker's return in
-M-async and 29.3 s in MS.
+version, and no event was lost. The events written before the worker's return were processed after
+29.0 s in M-async and 29.3 s in MS. New events kept arriving, so the queue was first empty after
+48.1 and 49.5 s.
 
-After every measured run, the check found no lost event, a valid hash chain, and no missing or
-repeated invoice.
+After every measured run of M-async and MS, the check found no lost event, a valid hash chain, and
+no missing or repeated invoice. M-sync has no outbox to compare with the log, so there only the
+chain and missing invoices were checked. Both were in order.
 
 ## Consequences
 
-- ✅ Requests no longer wait for the chain's lock, and the audit worker can stop without
-  stopping the hospital.
+- ✅ Requests no longer wait for the chain's lock, and the audit worker can stop for a while
+  without failed requests.
 - ⚠️ **The audit log can be minutes behind** under load. An auditor has to know that, and the
   backlog needs an alarm.
 - ⚠️ **Delivery is at least once.** The worker ignores an event that it has already recorded.
@@ -185,5 +211,6 @@ addition:
   invoice is pending, so MS gets more of them. Speed figures therefore come only from the speed
   runs.
 - M-async needed four attempts at its delay run. Three were over the limit for load from other
-  programs. They are kept, and none of their numbers are used here.
+  programs. The tables use only the fourth; the text gives the others' median delays to show the
+  spread.
 - The faults were clean stops, not crashes, one run each.
