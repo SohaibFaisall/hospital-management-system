@@ -178,6 +178,12 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
+    # Its data folder is named after the hostname, by default the container's id. Without a
+    # fixed name and a named volume, a recreated broker starts empty, and the events that were
+    # in it are already marked as sent.
+    hostname: rabbitmq
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
     profiles: [m-async, ms, broker]
     environment:
       RABBITMQ_DEFAULT_USER: hms
@@ -299,3 +305,4 @@ services:
 
 volumes:
   pgdata:
+  rabbitmqdata:

@@ -1,5 +1,5 @@
 """What compose.yaml must hold beyond the budget: one gateway, least privilege, one billing
-worker, and time to stop."""
+worker, time to stop, and a broker that keeps its messages."""
 
 from pathlib import Path
 
@@ -7,7 +7,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICES: dict[str, dict] = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]
+COMPOSE: dict[str, dict] = yaml.safe_load((ROOT / "compose.yaml").read_text())
+SERVICES: dict[str, dict] = COMPOSE["services"]
 
 API_SERVICES = ("patients", "scheduling", "admissions", "billing", "audit")
 # container -> the service whose database it uses
@@ -100,3 +101,13 @@ def test_docker_waits_long_enough_for_relays_and_workers_to_stop(name):
 
     assert grace.endswith("s")
     assert int(grace.removesuffix("s")) >= 25
+
+
+def test_a_recreated_broker_finds_its_messages_again():
+    """Events in the broker are already marked as sent, so nothing would send them again.
+    RabbitMQ names its data folder after the hostname, by default the container's id."""
+    broker = SERVICES["rabbitmq"]
+
+    assert broker["hostname"] == "rabbitmq"
+    assert broker["volumes"] == ["rabbitmqdata:/var/lib/rabbitmq"]
+    assert "rabbitmqdata" in COMPOSE["volumes"]
