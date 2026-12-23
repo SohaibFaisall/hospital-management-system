@@ -26,7 +26,9 @@ class Database:
         max_overflow: int = 10,
         pool_timeout_seconds: float = 30.0,
     ) -> None:
-        engine_kwargs: dict[str, Any] = {}
+        # Errors are logged in full, and a statement's values can be patient data. This hides
+        # SQLAlchemy's copy of them; PostgreSQL's own DETAIL line can still name a value.
+        engine_kwargs: dict[str, Any] = {"hide_parameters": True}
         if not url.startswith("sqlite"):
             engine_kwargs |= {
                 "pool_size": pool_size,
@@ -43,7 +45,7 @@ class Database:
         self.session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
 
     def create_schema(self) -> None:
-        # Phase 1 convenience. Replace with Alembic migrations before PostgreSQL experiments.
+        # For throwaway test databases (HMS_AUTO_CREATE_SCHEMA). Alembic migrates real ones.
         Base.metadata.create_all(self.engine)
 
 
