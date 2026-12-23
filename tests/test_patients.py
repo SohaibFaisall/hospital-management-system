@@ -1,6 +1,8 @@
 from datetime import date, timedelta
 
-from tests.conftest import register_patient
+import pytest
+
+from tests.conftest import drain_outbox_into_audit, register_patient
 
 
 def test_register_assigns_id_and_mrn(client):
@@ -97,3 +99,52 @@ def test_fhir_export(client):
     assert resource["gender"] == "female"
     assert resource["birthDate"] == "1990-04-12"
     assert resource["telecom"][0]["value"] == "+92 300 1234567"
+
+
+# --- Emergency contact ---------------------------------------------------------
+
+CONTACT = {"emergency_contact_name": "Bilal Khan", "emergency_contact_phone": "+92 300 7654321"}
+
+
+def test_an_emergency_contact_is_stored_and_returned(client):
+    patient = register_patient(client, **CONTACT)
+
+    record = client.get(f"/patients/{patient['id']}").json()
+
+    assert {key: record[key] for key in CONTACT} == CONTACT
+
+
+def test_the_emergency_contact_is_optional(client):
+    patient = register_patient(client)
+
+    assert patient["emergency_contact_name"] is None
+    assert patient["emergency_contact_phone"] is None
+
+
+@pytest.mark.parametrize(
+    "contact",
+    [
+        {"emergency_contact_name": "Bilal Khan"},
+        {"emergency_contact_phone": "+92 300 7654321"},
+        {"emergency_contact_name": "  ", "emergency_contact_phone": "+92 300 7654321"},
+        {"emergency_contact_name": "Bilal Khan", "emergency_contact_phone": "call me"},
+    ],
+)
+def test_half_or_malformed_contacts_are_rejected(client, contact):
+    patient = {"given_name": "Amina", "family_name": "Khan", "birth_date": "1990-04-12"}
+
+    response = client.post("/patients", json=patient | {"gender": "female"} | contact)
+
+    assert response.status_code == 422
+
+
+def test_the_emergency_contact_is_in_no_event_and_not_in_the_fhir_export(client):
+    patient = register_patient(client, **CONTACT)
+    exported = client.get(f"/patients/{patient['id']}/fhir").text
+    drain_outbox_into_audit(client.app)
+
+    trail = client.get("/audit", params={"subject_id": patient["id"]}).text
+
+    assert "PatientRegistered" in trail
+    assert "Bilal" not in trail and "7654321" not in trail
+    assert "Bilal" not in exported and "7654321" not in exported
