@@ -1,6 +1,6 @@
 """Publishes outbox rows to RabbitMQ, in id order, with publisher confirms.
 
-Guarantees (at-least-once, ordered per database):
+Guarantees (at-least-once, and in order per database except as noted below):
 - A row is marked sent only after the broker confirmed it, in the same transaction that
   read it. A failed publish leaves the row unsent and the next `drain_once` retries it.
   If the process dies between the confirm and the commit the row is published again, so
@@ -9,6 +9,11 @@ Guarantees (at-least-once, ordered per database):
   dedicated connection for as long as it leads. The others only ask for that lock, every
   `FOLLOWER_POLL_SECONDS`, and one takes over once it is released (`stop()`, or the
   connection or process dying).
+- Order can break in one case. The lock and the batch use different connections. If only the
+  lock's connection drops while a batch is open, a new leader can start before the old one has
+  finished. It skips the rows the old one holds (`skip_locked`) and publishes later rows
+  first. No row is lost. Without `skip_locked` it would wait instead: a known follow-up
+  (ADR-0013).
 - Broker or database trouble is logged and retried with back-off capped at 2 s; it never
   escapes the background thread. Any round that finishes without trouble, even one with
   nothing to send, ends the back-off.
@@ -117,7 +122,9 @@ class Relay:
     # -- one round -------------------------------------------------------------------
 
     def drain_once(self) -> int:
-        """Publish up to `batch` unsent rows. Returns how many were sent and confirmed."""
+        """Publish up to `batch` unsent rows, in id order. Returns how many were sent and
+        confirmed. Rows locked by a former leader's open batch are skipped, not waited for
+        (see the module docstring)."""
         with self._drain_lock:
             self._following = not self._is_leader()
             if self._following:
