@@ -320,6 +320,27 @@ def test_service_schema_matches_the_monoliths(service_urls, monolith_url, name):
         assert seed_rows(service_urls[name], table) == seed_rows(monolith_url, table), table
 
 
+def test_old_admissions_code_can_write_to_the_migrated_database(service_urls):
+    """During an update, the old process does not know the emergency column yet."""
+    with connect(service_urls["admissions"]) as connection:  # closed without a commit
+        connection.execute(
+            text("INSERT INTO wards VALUES ('w', 'W', 'Ward', 'general', CURRENT_TIMESTAMP)")
+        )
+        connection.execute(
+            text("INSERT INTO beds VALUES ('b', 'w', 'B1', 'occupied', CURRENT_TIMESTAMP)")
+        )
+        emergency = connection.scalar(
+            text(
+                "INSERT INTO admissions"
+                " (id, patient_id, current_bed_id, status, reason, admitted_at)"
+                " VALUES ('a', 'p', 'b', 'admitted', 'Synthetic', CURRENT_TIMESTAMP)"
+                " RETURNING emergency"
+            )
+        )
+
+    assert emergency is False
+
+
 def test_the_services_cover_everything_in_the_monoliths_schema(monolith_url):
     monolith = schema_of(monolith_url)
     every_table = set().union(*(service_tables(name) for name in SERVICES))
