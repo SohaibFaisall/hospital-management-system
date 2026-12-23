@@ -5,6 +5,8 @@
 - **Date:** 2026-12-23
 - **Tables:** [all measurements](../../loadtests/results/20261223-063500-comparison.md), built by
   `loadtests/compare_results.py`
+- **Measured code:** see the [load-test guide](../../loadtests/README.md#results-so-far). The
+  broker's volume and the hiding of SQL values in errors came later.
 
 ## Context
 
@@ -28,7 +30,7 @@ is the monolith with background audit.
 
 | | M-sync | M-async and MS |
 |---|---|---|
-| A saved change without an audit entry | impossible | only until the worker has caught up |
+| A saved change without an audit entry | impossible | only until the worker has caught up, as long as the broker keeps its data (see [Consequences](#consequences)) |
 | Entry exists when the response returns | yes | no |
 | Tampering is detected | yes | yes, once the entry is in the chain |
 | Order in the chain | order of the writes | order of arrival; `occurred_at` keeps the time of the action |
@@ -161,7 +163,8 @@ and we did not test which one holds M-async back:
   22 s backlog at the end.) The delay there probably depends on the share we chose. MS has the
   same share, but only about 46 events per second arrived, and its worker kept up. We give no
   highest rate for the worker: the median delay (21 s) is close to the longest (26 s), so the
-  delay probably rose early and then stayed about level. One fixed limit does not explain that.
+  delay probably rose early and then stayed about level. With steady arrivals, one fixed limit
+  does not explain that.
 - **The database or the relay, at 200 staff.** The worker used only 11%, so it was mostly
   waiting. The database was at 98%, and the relay shares a busy web process.
 - **The number of relays.** M-async has one active relay in total. MS has one per service that
@@ -195,7 +198,20 @@ chain and missing invoices were checked. Both were in order.
 - ⚠️ **Delivery is at least once.** The worker ignores an event that it has already recorded.
 - ⚠️ **The order is approximate.** A relay sends rows in the order in which it sees them
   committed. If the leading relay loses its lock connection, a second relay can start while the
-  first finishes its batch, so events can arrive in a different order for a moment.
+  first finishes its batch, so events can arrive in a different order for a moment. Known
+  follow-up: the new relay skips the rows that the first one holds (`skip_locked`). Waiting for
+  them would close this gap. The code was left as it was measured.
+- ⚠️ **Losing the broker's volume loses events until someone resends them.** The outbox has
+  marked them as sent, and `/audit/verify` stays valid, because a missing entry breaks no hash.
+  They can be resent from the outbox, with limits on their order
+  ([how](../../README.md#if-the-brokers-volume-is-lost)).
+- ⚠️ **Outbox rows are never deleted.** They hold patient ids and free-text reasons, such as why
+  an admission was cancelled, so this is a second place that keeps such data. The table also
+  grows with every event. A retention rule is missing. It would also limit how far back events
+  can be resent.
+- ⚠️ **Switching M-async back to M-sync by hand leaves unsent events waiting.** M-sync starts no
+  relay, so these events get no audit entry until M-async runs again. Let the outbox and the
+  queue empty before switching.
 - ⚠️ **One billing error cannot be repaired by replaying.** If a transfer ends in the
   dead-letter queue and the discharge then succeeds, the stay is billed at the old ward type.
   Accepted: every ward type has a default price and no API call can delete one, so this needs

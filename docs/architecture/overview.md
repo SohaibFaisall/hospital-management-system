@@ -148,7 +148,7 @@ audit entry cannot happen ([ADR-0003](../adr/0003-in-process-event-bus.md)).
 
 | Concern | Approach now | Approach later |
 |---|---|---|
-| Identity | Keycloak OIDC: RS256 JWTs checked against cached JWKS, 5 roles | Attribute-based rules (own-ward access), audit denied attempts |
+| Identity | Keycloak OIDC: RS256 JWTs checked against cached JWKS, 6 roles | Attribute-based rules (own-ward access), audit denied attempts |
 | Audit | Hash chain + DB trigger blocking UPDATE/DELETE, record views included | Ship to WORM storage |
 | Time | All timestamps stored as UTC | — |
 | Data | Synthetic only ([ADR-0004](../adr/0004-synthetic-data-only.md)) | Synthea bulk load |

@@ -53,7 +53,7 @@ per module.
 | **Scheduling** | Practitioners, appointment booking, cancellation, double-booking prevention for doctors *and* patients, timezone-safe |
 | **Admissions & Beds** | Wards with live bed census, admit / transfer / discharge / cancel-in-error, bed state machine with cleaning step, full bed-movement history |
 | **Billing** | Event-driven **saga**: account on admission, bed days by midnight census, invoice on discharge, payments, **compensation** when an admission is cancelled |
-| **Identity & Access** | **Keycloak** login (OpenID Connect, PKCE), five job roles with least-privilege access to every endpoint |
+| **Identity & Access** | **Keycloak** login (OpenID Connect, PKCE), six job roles with least-privilege access to every endpoint |
 | **Audit** | Every change **and every record view** is logged with the verified user, in a **SHA-256 hash chain** that detects tampering |
 
 Design properties, each backed by tests:
@@ -99,13 +99,14 @@ Open **http://127.0.0.1:8000/docs** for interactive API docs.
 Generate patients with [Synthea](https://github.com/synthetichealth/synthea) (needs Java 17+), then import them.
 Only records carrying Synthea's identifier are accepted ([ADR-0010](docs/adr/0010-synthea-import-through-the-service-layer.md)).
 
-The Docker stacks read these files from the folder in `SYNTHEA_DIR`. Its default is a path on the
-author's laptop, so set your own: `$env:SYNTHEA_DIR = "C:/synthea/output/fhir"`.
-
 ```powershell
 java -jar synthea-with-dependencies.jar -p 1000 --exporter.fhir.export true
 python -m hms.tools.synthea_import output\fhir
 ```
+
+Run the first command in the project folder: it writes to `output\fhir`, which git ignores and
+where the Docker stacks look too. If your files are somewhere else, put
+`SYNTHEA_DIR=C:/synthea/output/fhir` with your own path in a `.env` file.
 
 ### Tests
 
@@ -144,6 +145,54 @@ alembic revision --autogenerate -m "describe the change"   # after changing mode
 alembic upgrade head
 alembic check                                              # models and migrations in sync?
 ```
+
+### Upgrading from Phase 1
+
+Phase 2 needs new databases and a new column, `recorded_at`, in the audit log. Without the column,
+every audited request fails. Your data in `hms` is kept.
+
+```powershell
+# 1. Stop the API, then back up. Check that the file is there before you go on.
+docker compose up -d --wait db
+docker compose exec db pg_dump -U hms -d hms -Fc -f /tmp/hms.dump
+docker compose cp db:/tmp/hms.dump ./hms.dump
+
+# 2. Create the new databases and roles. PostgreSQL runs this file by itself only on an empty volume.
+docker compose exec db psql -U hms -d postgres -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/02-databases.sql
+
+# 3. Upgrade the hms database
+alembic upgrade head
+```
+
+To go back, restore the backup into a new, empty database with `pg_restore`. The backup holds
+your data, so keep it out of git.
+
+### If the broker's volume is lost
+
+RabbitMQ keeps its messages in the volume `rabbitmqdata`, so recreating the container is safe. If
+the volume itself is lost, so are the events that waited in the queues and the dead letters. The
+outbox has marked them as sent, so nothing resends them by itself, and `/audit/verify` still says
+"valid": it cannot see an entry that was never written.
+
+The outbox still has these events. To send them again, clear `sent_at`:
+
+1. Stop the application containers of the version, both the services and the workers. Nothing
+   new can then overtake the old events.
+2. Start the broker. If the services ran after the loss, purge `audit.all` and
+   `billing.admissions` (`rabbitmqctl purge_queue <name>`): their events are sent again too.
+3. In every database with an outbox (`hms_mono` for M-async, the five `hms_<service>` ones for
+   MS), pick a time well before the loss and run:
+   `UPDATE outbox SET sent_at = NULL WHERE sent_at >= '<time>';`
+4. Start the containers again.
+
+Too many rows only cost time: the audit log and Billing both ignore an event they have already
+handled. The limits:
+
+- **Audit:** resent events join the end of the chain. `occurred_at` still says when the action
+  happened.
+- **Billing:** if a transfer was lost and the discharge after it was already billed, the resent
+  transfer is refused and goes to the dead-letter queue. The invoice keeps the old ward type.
+- An event that was in a dead-letter queue goes back there unless its cause has been fixed.
 
 ### Demo users
 
@@ -213,7 +262,9 @@ src/hms/
 ├── main.py              # application factory
 ├── config.py            # HMS_* settings
 ├── db_models.py         # registers all models for Alembic
-├── shared/              # auth, db session, event bus, errors, time, request context
+├── worker.py            # background consumers: audit and billing
+├── services/            # the microservices: one app per module, and HTTP calls between them
+├── shared/              # auth, db session, event bus, outbox, relay, consumer, errors
 ├── tools/               # command-line tools: Synthea FHIR import
 └── modules/
     ├── patients/        # models · schemas · service · api · events · public · fhir
@@ -221,11 +272,12 @@ src/hms/
     ├── admissions/      # wards, beds, admit / transfer / discharge
     ├── billing/         # saga handlers, midnight census, invoices, payments
     └── audit/
-migrations/              # Alembic migrations
-tests/                   # API, concurrency and architecture tests
+migrations/              # Alembic migrations of the monolith
+migrations_services/     # one Alembic history per service
+tests/                   # API, concurrency, broker and architecture tests; e2e/ for the stacks
 loadtests/               # Locust traffic model, stepped-load runner, results
-compose.yaml             # PostgreSQL + Keycloak for development
-docker/keycloak/         # the hms realm: roles, clients, demo users
+compose.yaml             # PostgreSQL + Keycloak for development; RabbitMQ and the three versions
+docker/                  # Keycloak realm (roles, clients, demo users), database setup, gateways
 docs/
 ├── architecture/overview.md   # C4 diagrams, flows, evaluation
 └── adr/                       # architecture decision records

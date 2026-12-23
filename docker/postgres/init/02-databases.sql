@@ -1,5 +1,5 @@
--- Runs once, on first start of an empty volume (an existing volume needs this applied by
--- hand, or `docker compose down -v`, which deletes its data). Safe to run more than once.
+-- Runs once, on first start of an empty volume (to apply it to an existing volume, see
+-- "Upgrading from Phase 1" in README.md). Safe to run more than once.
 -- One database for the monolith and one per microservice, each service owning its own.
 -- Local development passwords only.
 

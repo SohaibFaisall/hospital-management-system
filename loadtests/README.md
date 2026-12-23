@@ -66,6 +66,10 @@ After the runs, the program names in five `environment.json` files (`programs_pc
 with categories by `generalise_programs.py`, because they say what was installed on the laptop.
 Nothing else in the recorded files was changed.
 
+The comparison measured commits `23c462e` and `b33b96d`, with one and the same image; the broker's
+fixed hostname and named volume, the default of `SYNTHEA_DIR` (both in `compose.yaml`) and
+`hide_parameters` in `src/hms/shared/db.py` were changed after it and were not measured.
+
 ## Repeating the comparison
 
 1. Build the images once: `docker compose --profile <version> build`. Then change nothing until
@@ -100,9 +104,11 @@ per second in the steps it completed, and more in MS than in the monolith.
 
 ## Docker stack
 
-The importer reads Synthea's FHIR files from `SYNTHEA_DIR`. The default in `compose.yaml` is a
-folder on the author's laptop, so set your own first, for example
-`$env:SYNTHEA_DIR = "C:/synthea/output/fhir"`.
+The importer reads Synthea's FHIR files from `./output/fhir`, where the
+[README's Synthea command](../README.md#load-synthetic-patients-optional) writes them. If yours
+are somewhere else, set `SYNTHEA_DIR`, for example in a `.env` file:
+`SYNTHEA_DIR=C:/synthea/output/fhir`. `prepare_stack.py` stops before it changes anything if the
+folder holds no `.json` files.
 
 **Once, on a broker from an older checkout:** RabbitMQ refuses to declare a queue again with
 other arguments (`PRECONDITION_FAILED`, 406). Delete the old queue, and the next start creates it
