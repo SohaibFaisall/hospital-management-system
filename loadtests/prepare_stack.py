@@ -13,7 +13,8 @@ For `ms`, patients are imported in the `patients` container and practitioners in
 every service's outbox has its audit entry, and sends each service one signed request, so
 that it has fetched Keycloak's signing keys before anything is measured.
 
-In order: every version's application services and gateways are stopped, so nothing publishes
+In order: the Synthea folder is checked, so that nothing is reset without patients to load;
+every version's application services and gateways are stopped, so nothing publishes
 or consumes and two monoliths never both answer to `monolith`; `db` is started if it is not
 running; a version that needs the broker starts it and checks that it accepts today's queue
 arguments, before anything is dropped; the databases are recreated; the broker's queues are
@@ -229,6 +230,21 @@ def load_services() -> str:
     )
 
 
+def require_synthea_files(profile: str) -> None:
+    """Fail before anything is stopped or dropped. Docker creates a missing folder and mounts
+    it empty, so the import would only report that it read no files."""
+    config = json.loads(compose("--profile", profile, "config", "--format", "json").stdout)
+    mounts = (m for s in config["services"].values() for m in s.get("volumes", ()))
+    folders = {Path(m["source"]) for m in mounts if m["target"] == SYNTHEA_MOUNT}
+    for folder in folders:
+        if not any(folder.glob("*.json")):
+            raise SystemExit(
+                f"No Synthea patients to load: {folder} has no .json files.\n"
+                "Generate them, or set SYNTHEA_DIR to the folder that has them: see "
+                "'Load synthetic patients' in README.md. Nothing was changed."
+            )
+
+
 def require_patients(report: str) -> None:
     """A measurement on an empty database would look fast and mean nothing."""
     imported = re.findall(r"^Patients imported:\s+(\d+)", report, re.M)
@@ -380,6 +396,8 @@ def main() -> int:
     version = VERSIONS[parser.parse_args().version]
 
     refuse_protected(*version.databases)  # all of them, before anything is stopped
+
+    require_synthea_files(version.profile)
 
     print("--- stopping the application services", flush=True)
     stop_app_services()

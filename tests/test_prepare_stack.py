@@ -31,6 +31,8 @@ QUEUES = [
 class FakeCompose:
     """Records every `docker compose` call and answers the ones that are read."""
 
+    synthea_dir: Path  # what SYNTHEA_DIR resolves to; set for every test by `synthea_dir`
+
     def __init__(
         self,
         *,
@@ -51,7 +53,11 @@ class FakeCompose:
         call = " ".join(args)
         self.calls.append(call)
         out = ""
-        if "ps --status running -q rabbitmq" in call:
+        if "config --format json" in call:
+            mount = {"type": "bind", "source": str(self.synthea_dir), "target": "/synthea"}
+            services = {"db": {}, "app": {"volumes": [mount]}}
+            out = json.dumps({"services": services})
+        elif "ps --status running -q rabbitmq" in call:
             out = "abc123\n" if self.broker_running else ""
         elif "NOT EXISTS" in call:
             out = f"{self.unrecorded}\n"
@@ -69,6 +75,15 @@ class FakeCompose:
 
     def index(self, fragment: str) -> int:
         return next(i for i, call in enumerate(self.calls) if fragment in call)
+
+
+@pytest.fixture(autouse=True)
+def synthea_dir(monkeypatch, tmp_path) -> Path:
+    folder = tmp_path / "fhir"
+    folder.mkdir()
+    (folder / "patient.json").write_text("{}")
+    monkeypatch.setattr(FakeCompose, "synthea_dir", folder, raising=False)
+    return folder
 
 
 class FakeBroker:
@@ -219,6 +234,26 @@ def test_an_import_that_loads_no_patients_fails(monkeypatch, capsys, version):
     output = capsys.readouterr().out
     assert "Ready." not in output
     assert "Patients imported:       0" in output  # the importer's report still shows why
+
+
+@pytest.mark.parametrize("version", ["m-sync", "m-async", "ms"])
+@pytest.mark.parametrize("missing", ["files", "folder"])
+def test_without_synthea_files_nothing_is_stopped_or_dropped(
+    monkeypatch, synthea_dir, version, missing
+):
+    """A first-time user has no patients yet. Docker would mount an empty folder."""
+    (synthea_dir / "patient.json").unlink()
+    if missing == "folder":
+        synthea_dir.rmdir()
+    fake = FakeCompose(broker_running=True)
+
+    with pytest.raises(SystemExit) as failed:
+        prepare(monkeypatch, version, fake)
+
+    message = str(failed.value)
+    assert str(synthea_dir) in message
+    assert "SYNTHEA_DIR" in message and "README.md" in message
+    assert not [c for c in fake.calls if "config" not in c]
 
 
 @pytest.mark.parametrize("protected", sorted(prepare_stack.PROTECTED_DATABASES))

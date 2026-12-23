@@ -1,6 +1,8 @@
 """What compose.yaml must hold beyond the budget: one gateway, least privilege, one billing
 worker, time to stop, and a broker that keeps its messages."""
 
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -111,3 +113,19 @@ def test_a_recreated_broker_finds_its_messages_again():
     assert broker["hostname"] == "rabbitmq"
     assert broker["volumes"] == ["rabbitmqdata:/var/lib/rabbitmq"]
     assert "rabbitmqdata" in COMPOSE["volumes"]
+
+
+def test_the_default_synthea_folder_is_in_the_repository_and_ignored_by_git():
+    mounts = {
+        volume
+        for service in SERVICES.values()
+        for volume in service.get("volumes", [])
+        if ":/synthea" in volume
+    }
+    assert mounts == {"${SYNTHEA_DIR:-./output/fhir}:/synthea:ro"}
+    default = re.search(r":-(.*?)\}", mounts.pop()).group(1)
+
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", f"{default}/patient.json"], cwd=ROOT, check=False
+    )
+    assert ignored.returncode == 0
