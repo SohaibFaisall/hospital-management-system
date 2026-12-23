@@ -139,7 +139,7 @@ be compared.
   M-async starts that step with audit work left over from 100 staff. The delay runs clear that
   work first, and they point the other way: 109.1 for M-async against 100.2 for M-sync. Those
   are single runs with a probe.
-- It cost more: about 50% more application CPU at 50 and 100 staff, and 60 to 70% more memory.
+- It cost more: about 50% more application CPU at 50 and 100 staff, and 64 to 73% more memory.
 - **From 100 staff the background audit fell behind.** The median delay was 21 s at 100 staff
   (2 to 28 s in the other attempts) and 147 s at 200 (122 to 135 s). After the load stopped, the
   backlog took 22 s and 157 s to clear. At 200 staff events came in faster than they were
@@ -156,9 +156,12 @@ and we did not test which one holds M-async back:
 *Why the audit fell behind is only partly known.* None of these causes was tested:
 
 - **The worker's CPU share, at 100 staff.** The worker averaged 28% of one core against a limit
-  of 30%, for about 58 events per second. At that cost per event, the limit allows about 61. The
-  delay there probably depends on the share we chose. MS has the same share, but got only about
-  46 events per second.
+  of 30%, so it had almost no room left. About 58 events arrived per second, and we estimate that
+  it recorded about 51. (The estimate assumes steady arrivals, recorded in order, and uses the
+  22 s backlog at the end.) The delay there probably depends on the share we chose. MS has the
+  same share, but only about 46 events per second arrived, and its worker kept up. We give no
+  highest rate for the worker: the median delay (21 s) is close to the longest (26 s), so the
+  delay probably rose early and then stayed about level. One fixed limit does not explain that.
 - **The database or the relay, at 200 staff.** The worker used only 11%, so it was mostly
   waiting. The database was at 98%, and the relay shares a busy web process.
 - **The number of relays.** M-async has one active relay in total. MS has one per service that

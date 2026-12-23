@@ -140,7 +140,7 @@ but Patients could not use the rest. In the monolith all modules share one pool.
 
 One run each, 50 staff: 60 s healthy, 60 s stopped, 120 s recovery.
 
-| Stopped | Failed while stopped | Older events processed | Queue empty | Lost events |
+| Stopped | Failed while stopped | Older events processed | Queue first empty | Lost events |
 |---|---:|---:|---:|---:|
 | `patients` | 677 of 891 requests | 0.6 s | no queue | 0 of 6,329 |
 | `billing-worker` | 0 of 2,705 | 18.9 s | 25.0 s | 0 of 8,065 |

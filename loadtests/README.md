@@ -158,8 +158,8 @@ python loadtests/fault_test.py --version ms --service patients
 `--service` takes `patients`, `scheduling`, `admissions`, `billing`, `audit`, `billing-worker`
 or `ms-audit-worker` for `ms`, and `audit-worker` for `m-async`; M-sync is one process. It writes
 `fault_<service>.md` (requests and failures per endpoint and phase, backlog, the time until events
-from before the return were processed, end check) and exits with code 1 if anything was lost or could not be checked. Prepare the stack
-again before the next run.
+from before the return were processed, end check) and exits with code 1 if anything was lost or
+could not be checked. Prepare the stack again before the next run.
 
 When the system fails, the inpatient task no longer uses up its beds: a refused or lost
 admission gives the bed back, and a patient who may still be admitted is held until the stay
