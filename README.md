@@ -151,35 +151,54 @@ alembic check                                              # models and migratio
 Phase 2 needs a new package (`pika`), new databases and a new column, `recorded_at`, in the audit
 log. Without the column, every audited request fails. Your data in `hms` is kept.
 
-Stop the API, check out the Phase 2 code and run this in the project folder:
+Stop the API, check out the Phase 2 code and work in the project folder. First check which database
+`alembic` will change:
 
 ```powershell
-# 1. Back up. Check that hms.dump is there and not empty before you go on.
+$env:HMS_DATABASE_URL
+Select-String HMS_DATABASE_URL .env -ErrorAction SilentlyContinue
+```
+
+Both must print nothing, or an address that ends in `/hms`. If not, run
+`Remove-Item Env:HMS_DATABASE_URL` or take the line out of `.env`. Otherwise you back up one
+database and upgrade another.
+
+**Back up**, to a file outside the project folder, because it holds your data:
+
+```powershell
 docker compose up -d --wait db
 docker compose exec db pg_dump -U hms -d hms -Fc -f /tmp/hms.dump
-docker compose cp db:/tmp/hms.dump ./hms.dump
+docker compose cp db:/tmp/hms.dump ../hms.dump
 docker compose exec db rm /tmp/hms.dump
+```
 
-# 2. Create the new databases and roles. PostgreSQL runs this file by itself only on an empty volume.
+Go on only if this shows the file with a `Length` above 0:
+
+```powershell
+Get-Item ../hms.dump
+```
+
+**Upgrade:**
+
+```powershell
+# 1. Create the new databases and roles. PostgreSQL runs this file by itself only on an empty volume.
 docker compose exec db psql -U hms -d postgres -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/02-databases.sql
 
-# 3. Install the new packages
+# 2. Install the new packages
 .venv\Scripts\activate
 pip install -e ".[dev]"
 
-# 4. Upgrade the hms database
+# 3. Upgrade the hms database
 alembic upgrade head
 ```
 
-The backup holds your data, so keep it out of git (`*.dump` is ignored).
-
 **Going back.** Phase 1 code cannot write to an upgraded database: it does not fill `recorded_at`,
-which must not be empty. So restore the backup into a database of its own and use that. Changes
-made after the backup are not in it.
+which must not be empty. So stop the API, restore the backup into a database of its own and use
+that. Changes made after the backup are not in it.
 
 ```powershell
 docker compose exec db createdb -U hms hms_phase1
-docker compose cp ./hms.dump db:/tmp/hms.dump
+docker compose cp ../hms.dump db:/tmp/hms.dump
 docker compose exec db pg_restore -U hms -d hms_phase1 --exit-on-error /tmp/hms.dump
 docker compose exec db rm /tmp/hms.dump
 
@@ -199,31 +218,68 @@ the volume itself is lost, so are the events that waited in the queues and the d
 outbox has marked them as sent, so nothing resends them by itself, and `/audit/verify` still says
 "valid": it cannot see an entry that was never written.
 
-The outbox still has every event. The steps below send **all** of them again. That only costs time:
-the audit log and Billing ignore an event they have already handled. Do not pick only the newest
-events, because older ones may have waited behind a stopped worker or as dead letters.
+The steps below send **all** events in the outbox again. That only costs time: the audit log and
+Billing ignore an event they have already handled. Do not pick only the newest events, because
+older ones may have waited behind a stopped worker or as dead letters. This works only while the
+outbox is complete: an event whose row was deleted cannot be sent again.
 
-**1. Stop the application**, so that nothing new overtakes the old events:
+Where a step has two blocks, run **only the block for your version**. Do not start another version
+during the recovery: they share port 8100 and the queues, so events could end up in the other
+version's audit log.
+
+**1. Stop the application**, so that nothing new overtakes the old events.
+
+Microservices:
 
 ```powershell
-# microservices
 docker compose --profile ms stop ms-gateway patients scheduling admissions billing audit billing-worker ms-audit-worker
-# or M-async
+```
+
+M-async:
+
+```powershell
 docker compose --profile m-async stop gateway monolith-async audit-worker
 ```
 
-**2. Mark every event as not sent:**
+**2. Back up** to files outside the project folder. Check that none is empty.
+
+Microservices:
 
 ```powershell
-# microservices
+foreach ($name in "patients", "scheduling", "admissions", "billing", "audit") {
+    docker compose exec db pg_dump -U hms -d "hms_$name" -Fc -f "/tmp/hms_$name.dump"
+    docker compose cp "db:/tmp/hms_$name.dump" "../hms_$name.dump"
+    docker compose exec db rm "/tmp/hms_$name.dump"
+}
+Get-Item ../hms_*.dump
+```
+
+M-async:
+
+```powershell
+docker compose exec db pg_dump -U hms -d hms_mono -Fc -f /tmp/hms_mono.dump
+docker compose cp db:/tmp/hms_mono.dump ../hms_mono.dump
+docker compose exec db rm /tmp/hms_mono.dump
+Get-Item ../hms_mono.dump
+```
+
+**3. Mark every event as not sent.**
+
+Microservices:
+
+```powershell
 foreach ($name in "patients", "scheduling", "admissions", "billing", "audit") {
     docker compose exec db psql -U hms -d "hms_$name" -c "UPDATE outbox SET sent_at = NULL WHERE sent_at IS NOT NULL"
 }
-# or M-async
+```
+
+M-async:
+
+```powershell
 docker compose exec db psql -U hms -d hms_mono -c "UPDATE outbox SET sent_at = NULL WHERE sent_at IS NOT NULL"
 ```
 
-**3. Microservices only: look for stays that Billing would get wrong.** Billing needs the events of
+**4. Microservices only: look for stays that Billing would get wrong.** Billing needs the events of
 a stay in order. If a transfer was lost and a *later* event of the same stay was handled, the lost
 transfer now arrives too late. While the stay is open, Billing accepts it, and the invoice will be
 wrong without any error. This lists such stays and changes nothing:
@@ -243,14 +299,15 @@ WHERE status <> 'void' AND EXISTS (
 '@ | docker compose exec -T db psql -U hms -d hms_admissions -v ON_ERROR_STOP=1
 ```
 
-- **No rows:** go on with step 4.
-- **`open`:** remove Billing's copy of the stay, as below, once per stay. Step 5 then sends all its
+- **No rows:** go on with step 5.
+- **`open`:** remove Billing's copy of the stay, as below, once per stay. Step 6 then sends all its
   events in order and Billing builds the account again, at today's prices. An open stay has no
   invoice and no payments yet. If the transfer was a dead letter, fix its cause first (for example
   a missing tariff).
 - **`invoiced` or `paid`:** the resent transfer is refused and goes to `billing.admissions.dead`.
-  The invoice does not include that transfer. Compare it with the bed history in
-  `GET /admissions/{id}`. The system cannot correct an issued invoice.
+  The invoice does not include that transfer, and the system cannot correct an issued invoice.
+  Note the ids, and after step 6 compare each invoice with the bed history in
+  `GET /admissions/{id}`.
 
 ```powershell
 @'
@@ -268,23 +325,28 @@ COMMIT;
 '@ | docker compose exec -T db psql -U hms -d hms_billing -v ON_ERROR_STOP=1
 ```
 
-**4. Start the broker and empty its two work queues.** Events that arrived after the loss would
-otherwise come before the older ones. Step 2 made sure that they are sent again. An error "not
+**5. Start the broker and empty its two work queues.** Events that arrived after the loss would
+otherwise come before the older ones. Step 3 made sure that they are sent again. An error "not
 found" is fine: a new broker has no queues yet.
 
 ```powershell
 docker compose up -d --wait rabbitmq
 docker compose exec rabbitmq rabbitmqctl purge_queue audit.all
 docker compose exec rabbitmq rabbitmqctl purge_queue billing.admissions
-docker compose exec db rm -f /tmp/stay_events.txt   # the list from step 3
+docker compose exec db rm -f /tmp/stay_events.txt   # the list from step 4
 ```
 
-**5. Start the application again:**
+**6. Start the application again.**
+
+Microservices:
 
 ```powershell
-# microservices
 docker compose --profile ms up -d
-# or M-async
+```
+
+M-async:
+
+```powershell
 docker compose --profile m-async up -d
 ```
 
