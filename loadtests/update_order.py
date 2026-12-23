@@ -90,6 +90,17 @@ SCENARIOS = {
             "update ms-audit-worker",
         ),
     ),
+    "2-ms-tariff-last": Scenario(
+        2,
+        "ms",
+        steps(
+            "migrate admissions",
+            "update billing-worker",
+            "update ms-audit-worker",
+            "update admissions",
+            "migrate billing",
+        ),
+    ),
     "2-m-async-worker-first": Scenario(
         2,
         "m-async",
@@ -105,6 +116,9 @@ SCENARIOS = {
     ),
     "3-ms-scheduling-first": Scenario(3, "ms", steps("update scheduling", "update admissions")),
 }
+
+# The processes that receive a feature's new field: once updated, they must not ignore it.
+OWNERS = {1: {"patients"}, 2: {"admissions", "monolith-async"}}
 
 
 # --- what a step is judged by ------------------------------------------------------------
@@ -130,6 +144,7 @@ class Observation:
     dead_letters: dict[str, int]  # new ones, by queue
     unaudited: int  # new events without an audit entry
     bills: list[Bill]
+    ignored: list[str]  # new fields that a process still ignores after its update
 
 
 def outcome(seen: Observation) -> list[str]:
@@ -147,6 +162,7 @@ def outcome(seen: Observation) -> list[str]:
             problems.append(f"{bill.name} has no invoice")
         elif bill.actual != bill.expected:
             problems.append(f"{bill.name} billed {bill.actual} instead of {bill.expected}")
+    problems += [f"the updated process ignores the {field}" for field in seen.ignored]
     return problems
 
 
@@ -199,6 +215,7 @@ class Checks:
         self.round = 0
         self.updated: set[str] = set()
         self.notes: list[str] = []
+        self.ignored: list[str] = []
         if scenario.feature == 3:
             self.inpatient = self.staff.admit("admit")["patient_id"]
             doctor = {"full_name": "Dr Synthetic", "specialty": "General"}
@@ -208,8 +225,13 @@ class Checks:
     def run(self) -> list[tuple[str, dict]]:
         """Send the round's requests. Returns the finished stays: (name, admission)."""
         self.round += 1
-        self.notes = []
+        self.notes, self.ignored = [], []
         return (self.contacts, self.stays, self.bookings)[self.scenario.feature - 1]()
+
+    def note(self, field: str, fate: str) -> None:
+        self.notes.append(f"{field} {fate}")
+        if fate == "ignored" and OWNERS[self.scenario.feature] & self.updated:
+            self.ignored.append(field)
 
     def contacts(self) -> list[tuple[str, dict]]:
         contact = {
@@ -223,7 +245,7 @@ class Checks:
                 record = self.staff.send("read patient", 200, "doctor", path)
                 if extra:
                     kept = all(record.get(key) == value for key, value in extra.items())
-                    self.notes.append(f"contact {'returned' if kept else 'ignored'}")
+                    self.note("contact", "returned" if kept else "ignored")
         return []
 
     def stays(self) -> list[tuple[str, dict]]:
@@ -236,7 +258,7 @@ class Checks:
                 finished.append((name, admitted))
                 if extra:
                     known = "stored" if admitted.get("emergency") else "ignored"
-                    self.notes.append(f"emergency flag {known}")
+                    self.note("emergency flag", known)
         return finished
 
     def bookings(self) -> list[tuple[str, dict]]:
@@ -368,7 +390,7 @@ class Rollout:
         depth = {queue: queue_state(queue)[0] for queue in DEAD_QUEUES}
         dead = {queue: depth[queue] - self.seen_dead[queue] for queue in DEAD_QUEUES}
         self.seen_dead, self.seen_unaudited = depth, self.seen_unaudited | unaudited
-        seen = Observation(list(checks.staff.requests), dead, len(unaudited), bills)
+        seen = Observation(list(checks.staff.requests), dead, len(unaudited), bills, checks.ignored)
         return asdict(seen) | {"notes": checks.notes, "problems": outcome(seen)}
 
     def run(self) -> dict[str, Any]:

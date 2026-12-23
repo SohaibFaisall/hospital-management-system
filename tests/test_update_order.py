@@ -9,6 +9,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loadtests"))
 
 from update_order import (  # noqa: E402
+    OWNERS,
     SCENARIOS,
     Bill,
     Observation,
@@ -26,6 +27,7 @@ CLEAN = Observation(
     dead_letters={"audit.all.dead": 0, "billing.admissions.dead": 0},
     unaudited=0,
     bills=[Bill("normal stay", 65_000, 65_000)],
+    ignored=[],
 )
 
 
@@ -40,6 +42,7 @@ def test_every_step_names_a_process_of_its_version(name):
     ("one", "other"),
     [
         ("2-ms-workers-first", "2-ms-admissions-first"),
+        ("2-ms-workers-first", "2-ms-tariff-last"),
         ("2-m-async-worker-first", "2-m-async-monolith-first"),
         ("3-ms-admissions-first", "3-ms-scheduling-first"),
     ],
@@ -73,6 +76,7 @@ def test_a_clean_step_has_no_problems():
             "emergency stay billed 65000 instead of 80000",
         ),
         ({"bills": [Bill("normal stay", 65_000, None)]}, "normal stay has no invoice"),
+        ({"ignored": ["emergency flag"]}, "the updated process ignores the emergency flag"),
     ],
 )
 def test_each_kind_of_damage_is_a_problem(change, problem):
@@ -86,6 +90,13 @@ def test_each_kind_of_damage_is_a_problem(change, problem):
 def test_a_stay_owes_the_second_fee_once_admissions_accepts_the_flag(admitted, total):
     """An `admissions` that is not updated ignores the flag, so nothing more is owed."""
     assert bill_for(admitted) == total
+
+
+@pytest.mark.parametrize("name", [n for n, s in SCENARIOS.items() if s.feature < 3])
+def test_every_scenario_updates_the_process_that_must_know_the_new_field(name):
+    """Without that update, a field that is ignored for ever would look like a clean run."""
+    scenario = SCENARIOS[name]
+    assert OWNERS[scenario.feature] & {s.process for s in scenario.steps if s.action == "update"}
 
 
 def test_the_override_changes_only_the_image_of_the_updated_processes():
