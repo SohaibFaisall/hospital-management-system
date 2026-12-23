@@ -1,6 +1,6 @@
 # Phase 3, part 1: change effort (design)
 
-**Status:** waiting for approval · **Date:** 2026-12-23 · **Base commit:** `27a8c73`
+**Status:** approved · **Date:** 2026-12-23 · **Base commit:** `27a8c73`
 
 ## Why
 
